@@ -2336,7 +2336,12 @@ whose run status simply never followed.
 **Severity:** BROKEN · **Affects:** 58 scheduled reports across ten months, including a live schedule
 **Status:** `fixed` (`fix/acks-late`) — **right fix, wrong stated mechanism; residual gap is D-068**
 
-**November 30, 2026 follow-up ([#335](https://github.com/easydeed/reportscompany/pull/335), `c2c83bf2`):** Jerry's later threshold report still describes an open `report_stuck` incident with 18 members. Their identity as these historical 18 rows is inferred, not yet confirmed by the member query. Production inspection and any one-time close remain pending Jerry's authorization; this note does not mark them repaired. Separate lifecycle gaps are now D-408 (legacy sweep leaves the paired report open) and D-409 (manual reports have no processing sweep). D-062's historical broker-ack fix remains fixed.
+**November 30, 2026 follow-up ([#335](https://github.com/easydeed/reportscompany/pull/335)):**
+- Jerry's 120 h threshold report showed an open `report_stuck` incident with 18 members.
+- His read-only member query found all 18 were `report_generations` rows created **2026-04-12**, still `processing`. Their schedule runs were already `failed`, and none was recent.
+- Jerry authorized closing those 18 IDs, and the one-time correction ran on 2026-11-30 (`UPDATE 18`, status `failed`).
+- **Their identity as D-062's 18 is still unconfirmed**, because D-062 recorded no IDs. The date matches D-062's largest burst, though: 26 rows in one ticker pass on 2026-04-12.
+- The separate lifecycle gaps are D-408 and D-409. D-062's broker-ack fix remains fixed.
 
 *(Filed as "D-061b" in the brief.)* 58 rows sit at `status='queued'` in five bursts — 26 in a
 single ticker pass on 2026-04-12 spanning 25 seconds, 17 across a week in Nov 2025, 5 each in Dec,
@@ -16544,7 +16549,7 @@ The API's second customer sender, `apps/api/src/api/services/twilio_sms.py:84`, 
 
 **Evidence:** `apps/worker/src/worker/schedules_tick.py:699-768` sweeps only legacy `schedule_runs` (`NOT recovery_tracked`), writing failed/error/finished_at. It never updates the paired `report_generations` row. A worker killed after setting the report to processing therefore leaves a failed schedule run paired with a processing report. `ops_signals.py:141-148` continues reporting that processing row without a lookback. LR-023's `scheduled_runs.write_terminal:172-191` closes the paired row for ordinary terminal outcomes, but deliberately preserves it for `needs_review` sends; that intentional hold must not be swept away.
 
-**Impact:** report status and schedule history disagree indefinitely; the report-stuck incident remains open and renotifies when alerts are enabled. Scheduled reports are excluded from the manual allowance, so this defect does not itself consume manual capacity. The reported 18 production members still need read-only identification; their linkage to D-062 is not established by matching counts alone.
+**Impact:** report status and schedule history disagree indefinitely; the report-stuck incident remains open and renotifies when alerts are enabled. Scheduled reports are excluded from the manual allowance, so this defect does not itself consume manual capacity. The 18 production members found on 2026-11-30 (created 2026-04-12) were closed on Jerry's authorization. Without this fix, a new legacy kill strands its report in the same way.
 
 **Required fix:** settle each eligible legacy run and its still-queued/processing paired report atomically with the same reason. Preserve completed/failed reports, tracked ownership/recovery, and uncertain-send review holds. No automatic resend or historical production cleanup is authorized by this filing.
 
