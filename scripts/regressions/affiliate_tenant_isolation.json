@@ -23,8 +23,8 @@
   {
     "name": "R4 unsponsor leaves the sponsorship in place",
     "file": "apps/api/src/api/routes/affiliates.py",
-    "old": "            SET sponsor_account_id = NULL,\n                plan_slug = CASE ",
-    "new": "            SET sponsor_account_id = sponsor_account_id,\n                plan_slug = CASE ",
+    "old": "            SET sponsor_account_id = NULL,\n                plan_downgrade_at = CASE WHEN plan_slug = 'sponsored_free'",
+    "new": "            SET sponsor_account_id = sponsor_account_id,\n                plan_downgrade_at = CASE WHEN plan_slug = 'sponsored_free'",
     "test": "apps/api/tests/test_affiliate_tenant_isolation.py"
   },
   {
