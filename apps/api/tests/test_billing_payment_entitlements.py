@@ -155,3 +155,35 @@ def test_grace_receipt_replay_never_uses_arrival_time(database, monkeypatch):
     assert process(envelope())['state'] == 'processed'
     assert process(envelope('evt_retry', created=200))['state'] == 'processed'
     assert query(database, 'SELECT effective_account_plan(a),extract(epoch FROM billing_past_due_since)::bigint FROM accounts a') == [('free', start)]
+
+
+def test_expired_unpaid_plan_is_not_kept_through_a_later_paid_downgrade(database, monkeypatch):
+    from test_billing_reconciliation import sub, provider, process
+    from test_billing_events_postgres import envelope
+    query(database, "UPDATE plans SET market_reports_limit=5 WHERE plan_slug='starter' RETURNING plan_slug")
+    provider(monkeypatch, [sub(status='incomplete')])
+    assert process(envelope('evt_incomplete', created=100))['state'] == 'processed'
+    provider(monkeypatch, [sub(status='incomplete_expired')])
+    assert process(envelope('evt_expired', created=200))['state'] == 'processed'
+    assert query(database, 'SELECT effective_account_plan(a) FROM accounts a') == [('free',)]
+    provider(monkeypatch, [sub(status='incomplete_expired'),
+        sub('sub_new', price='price_starter', current_period_end=int(time.time()) + 30 * 86400)])
+    assert process(envelope('evt_paid', created=300, subscription_id='sub_new', price='price_starter'))['state'] == 'processed'
+    assert query(database, 'SELECT effective_account_plan(a),plan_slug,plan_downgrade_to,billing_status FROM accounts a') == [
+        ('starter', 'starter', None, 'active')]
+
+
+@pytest.mark.parametrize('status', ['unpaid', 'incomplete', 'incomplete_expired', 'paused', 'past_due'])
+def test_cancelling_restricted_subscription_does_not_restore_paid_access(database, monkeypatch, status):
+    from test_billing_reconciliation import sub, provider, process
+    from test_billing_events_postgres import envelope
+    query(database, """UPDATE accounts SET plan_slug='pro',billing_status=%s,
+        billing_past_due_since=now()-interval '169 hours',
+        stripe_subscription_id='sub_fixture' RETURNING id""", (status,))
+    assert query(database, 'SELECT effective_account_plan(a) FROM accounts a') == [('free',)]
+    end = int(time.time()) + 10 * 86400
+    provider(monkeypatch, [sub(status='canceled', current_period_end=end)])
+    assert process(envelope('evt_cancel', event_type='customer.subscription.deleted',
+        status='canceled', period_end=end))['state'] == 'processed'
+    assert query(database, 'SELECT effective_account_plan(a),plan_slug,billing_status FROM accounts a') == [
+        ('free', 'free', 'canceled')]

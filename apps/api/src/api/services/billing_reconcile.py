@@ -43,8 +43,8 @@ def reconcile(cur, e, cursor_guard):
     if cursor_guard(cur, e):
         return 'ignored', 'superseded', False, budget
     cur.execute("""SELECT stripe_customer_id,stripe_subscription_id,
-        effective_account_plan(plan_slug,plan_downgrade_at,plan_downgrade_to)
-        FROM accounts WHERE id=%s::uuid FOR UPDATE""", (e['account_id'],))
+        effective_account_plan(a)
+        FROM accounts a WHERE id=%s::uuid FOR UPDATE""", (e['account_id'],))
     current = cur.fetchone()
     if not current or current[:2] != binding:
         return 'quarantined', 'binding_changed', False, budget
@@ -84,7 +84,7 @@ def reconcile(cur, e, cursor_guard):
             return _restrict_observation(cur,e,snapshot,'plan_transition_ambiguous',budget)
     if deferred and not period:
         return _restrict_observation(cur,e,snapshot,'period_shape_unsupported',budget)
-    # Cancellation and paid downgrades keep the current plan until the provider period ends.
+    # Preserve only currently entitled access, never an unpaid stored plan label.
     cur.execute('SELECT %s::bigint IS NOT NULL AND to_timestamp(%s) > now()', (period, period))
     future = cur.fetchone()[0]
     if deferred and (future or snapshot['cancel_at_period_end']):

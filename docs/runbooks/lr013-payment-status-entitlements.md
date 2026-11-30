@@ -17,8 +17,8 @@ running; manual-report usage never blocks them. New/reactivated schedules
 remain subject to effective schedule capacity.
 
 An account with neither Stripe binding retains its assigned plan. The
-inventory's unbound pro account was identified as **Demo Pro Agent**,
-`c059d968-e171-4549-9667-70eb7f3735cc`. This identification authorizes no
+inventory's unbound pro account was identified as **Demo Pro Agent**.
+This identification authorizes no
 production update. Affiliate/title-company catalog prices do not establish
 Stripe billing or justify removing access.
 
@@ -53,7 +53,8 @@ checkout return nor a read request activates a plan.
 `0072_payment_status_entitlements.sql` adds two nullable account columns and
 an account-record overload of `effective_account_plan`. It changes no plan,
 price mapping, environment variable or existing row. The three-argument
-function remains for rollback and contractual plan-transition comparisons.
+function remains for rollback compatibility. Reconciliation compares against
+current payment-aware effective access, never an unpaid stored plan label.
 Existing past-due rows have no fabricated/backfilled grace date.
 
 Do not apply or merge until independent Claude Code review PASS and the
@@ -62,11 +63,21 @@ status must show exactly 0072 pending, apply once, status must show zero
 pending, then verify the migration row and both nullable columns. Any other
 pending file means stop. Do not bootstrap or rerun changed migration 0012.
 
-Before rollout, run the existing read-only billing inventory and separately
-count bound accounts by billing_status, including past_due rows without an
-anchor. Missing evidence requires reviewed reconciliation, not data edits.
+Before rollout, run `scripts/readonly/lr012_billing_state_inventory.sql`.
+Its first query counts bound accounts by billing_status. If past_due is
+nonzero, do not deploy until those accounts have been reviewed and their
+authoritative grace evidence reconciled/replayed under the reviewed procedure.
+Before LR-013 nothing writes the new anchor, so deploying immediately would
+otherwise reduce those accounts to Free without first establishing grace.
+After migration, also count bound past_due accounts lacking an anchor.
+Missing evidence requires reviewed reconciliation, not data edits.
 No production price mappings, environment variables, real-card checkouts or
 live provider mutation tests are part of this ticket.
+
+Cancellation during a still-valid past-due grace retains the approved
+period-end policy; that deadline can exceed the remaining grace. Claude
+raised capping it at grace expiry as a nonblocking policy option. It is not
+adopted without Jerry changing the cancellation rule.
 
 Reference: [Stripe invoice fields (Clover)](https://docs.stripe.com/api/invoices/object?api-version=2025-10-29.clover),
 [subscription lifecycle](https://docs.stripe.com/billing/subscriptions/overview).
