@@ -30,7 +30,7 @@
  {
   "name": "LR-027 report: renotifies are not counted",
   "file": "scripts/ops_threshold_report.py",
-  "old": "        renotifies = int((end - r[\"opened\"]).total_seconds() // (ops_notify.RENOTIFY_HOURS * 3600))",
+  "old": "        renotifies = len(marks)",
   "new": "        renotifies = 0",
   "test": "apps/worker/tests/test_ops_threshold_report.py::test_message_load_follows_the_sender_rules"
  },
@@ -54,5 +54,12 @@
   "old": "        while times[start] <= t - hour:",
   "new": "        while times[start] < t - hour:",
   "test": "apps/worker/tests/test_ops_threshold_report.py::test_the_cap_is_a_rolling_hour_not_a_clock_hour"
+ },
+ {
+  "name": "LR-027 report: daily renotifies are counted as texts",
+  "file": "scripts/ops_threshold_report.py",
+  "old": "                               for n in marks if ops_notify.renotify_texts(f\"renotify:{n}\")]",
+  "new": "                               for n in marks]",
+  "test": "apps/worker/tests/test_ops_threshold_report.py::test_message_load_counts_daily_email_only_renotifies_after_a_day"
  }
 ]
