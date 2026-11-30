@@ -64,14 +64,14 @@ Every defect carries its own `**Status:**` line. **That line is the source of tr
 | State | Count | Meaning |
 |---|---|---|
 | `recorded` | 85 | Observed, not yet triaged |
-| `open` | 76 | Real, unfixed |
+| `open` | 78 | Real, unfixed |
 | `fixed` | 230 | Corrected in code, with the branch or PR named on the entry |
 | `closed-not-live` | 12 | Not occurring in production, with the evidence named on the entry |
 | `duplicate` | 1 | The same defect as an earlier entry, which carries the work. Kept as a pointer, never deleted |
 | `accepted` | 2 | The owner decided the behaviour stands as it is, with the decision and its date named on the entry |
-| **Total** | **406** | D-001 … D-404 and D-406 … D-407; D-405 is reserved on [#316](https://github.com/easydeed/reportscompany/pull/316); no duplicate IDs |
+| **Total** | **408** | D-001 … D-404 and D-406 … D-409; D-405 is reserved on [#316](https://github.com/easydeed/reportscompany/pull/316); no duplicate IDs |
 
-**Open by severity:** BROKEN 11 · WRONG 38 · FRAGILE 27 · ROUGH 0. (Sums to 76, the open total.)
+**Open by severity:** BROKEN 12 · WRONG 39 · FRAGILE 27 · ROUGH 0. (Sums to 78, the open total.)
 
 > **THIS TABLE WENT STALE AND NOTHING NOTICED — including the sweep that was about exactly that.**
 > On 2026-09-23 it read `open 33 · fixed 53 · Total 91`, with a severity line summing to 34 against
@@ -2335,6 +2335,8 @@ whose run status simply never followed.
 ### D-062 — schedule runs are stranded at `queued` in bursts, with no timeout and no record
 **Severity:** BROKEN · **Affects:** 58 scheduled reports across ten months, including a live schedule
 **Status:** `fixed` (`fix/acks-late`) — **right fix, wrong stated mechanism; residual gap is D-068**
+
+**November 30, 2026 follow-up ([#335](https://github.com/easydeed/reportscompany/pull/335), `c2c83bf2`):** Jerry's later threshold report still describes an open `report_stuck` incident with 18 members. Their identity as these historical 18 rows is inferred, not yet confirmed by the member query. Production inspection and any one-time close remain pending Jerry's authorization; this note does not mark them repaired. Separate lifecycle gaps are now D-408 (legacy sweep leaves the paired report open) and D-409 (manual reports have no processing sweep). D-062's historical broker-ack fix remains fixed.
 
 *(Filed as "D-061b" in the brief.)* 58 rows sit at `status='queued'` in five bursts — 26 in a
 single ticker pass on 2026-04-12 spanning 25 seconds, 17 across a week in Nov 2025, 5 each in Dec,
@@ -16534,6 +16536,32 @@ The API's second customer sender, `apps/api/src/api/services/twilio_sms.py:84`, 
 **Required fix:** LR-012 offloads the complete synchronous receipt-store/process unit using awaited `run_in_threadpool`, preserving the independent durable receipt commit and truthful 503 behavior. Bounded asynchronous provider work runs and completes cancellation within that worker thread, never through a nested event loop or abandoned future.
 
 **Acceptance:** on the same ASGI event loop, hold fake processing/provider work for six seconds and prove an unrelated health request responds within 300 ms (document scheduling tolerance). Preserve receipt-before-processing ordering, invalid-signature no-write behavior, failure 503, and replay/checkout compatibility. No live Stripe event, payment or production mutation is authorized by this entry. Keep open until the complete LR-012 change is independently reviewed and released.
+
+### D-408 — Legacy stale-run sweep leaves its paired report processing
+
+**Severity:** WRONG
+**Status:** `open` — filed November 30 from [#335](https://github.com/easydeed/reportscompany/pull/335) at `c2c83bf2`; source-confirmed, no production correction performed.
+
+**Evidence:** `apps/worker/src/worker/schedules_tick.py:699-768` sweeps only legacy `schedule_runs` (`NOT recovery_tracked`), writing failed/error/finished_at. It never updates the paired `report_generations` row. A worker killed after setting the report to processing therefore leaves a failed schedule run paired with a processing report. `ops_signals.py:141-148` continues reporting that processing row without a lookback. LR-023's `scheduled_runs.write_terminal:172-191` closes the paired row for ordinary terminal outcomes, but deliberately preserves it for `needs_review` sends; that intentional hold must not be swept away.
+
+**Impact:** report status and schedule history disagree indefinitely; the report-stuck incident remains open and renotifies when alerts are enabled. Scheduled reports are excluded from the manual allowance, so this defect does not itself consume manual capacity. The reported 18 production members still need read-only identification; their linkage to D-062 is not established by matching counts alone.
+
+**Required fix:** settle each eligible legacy run and its still-queued/processing paired report atomically with the same reason. Preserve completed/failed reports, tracked ownership/recovery, and uncertain-send review holds. No automatic resend or historical production cleanup is authorized by this filing.
+
+**Acceptance:** real PostgreSQL tests for both never-started and killed legacy runs show both rows close in one transaction, repeated sweeps are idempotent, and a failure rolls both changes back. Fresh work, completed reports, tracked runs and needs-review sends remain unchanged. A monitor pass no longer counts the closed report.
+
+### D-409 — Killed manual reports remain processing and consume allowance
+
+**Severity:** BROKEN
+**Status:** `open` — filed November 30 from [#335](https://github.com/easydeed/reportscompany/pull/335) at `c2c83bf2`; source-confirmed, not reproduced with a live customer or provider.
+
+**Evidence:** the stale/recovery sweeps in `schedules_tick.sweep_stale_runs` and `scheduled_runs.sweep_tracked` require a schedule-run row. Manual reports have none. `tasks.py:3722-3747` documents that nothing sweeps report_generations; its bridge-failure helper only handles pending/queued rows. Once a hard-killed manual worker leaves a report at processing, no periodic processing cleanup closes it. `apps/api/src/api/services/usage.py:207-221` and `apps/worker/src/worker/limit_checker.py:72-84` count current-month completed OR processing reports without schedule runs as manual usage.
+
+**Impact:** the customer receives no completed report, yet the unfinished report consumes a manual allowance slot for the rest of its creation month. The processing row and report-stuck alert can persist beyond that month even after its allowance impact ends.
+
+**Required fix:** introduce bounded, race-safe recovery/terminal bookkeeping for genuinely abandoned manual work, accounting for the actual manual execution/queue/lease model before choosing a cutoff. Release the failed report's allowance through truthful terminal status. Preserve live and completed work, scheduled recovery and uncertain-send holds; do not blindly resend a report or treat an age-only alert as proof of a dead owner.
+
+**Acceptance:** real PostgreSQL and worker-lifecycle tests prove a killed manual run is eventually closed and excluded from both API and worker usage, with no resend. Live/queued work, completed reports and scheduled/held runs are unchanged; concurrent completion and repeated sweeps are safe. No production row updates or provider sends are authorized by this filing.
 
 ## PROBE RETURNED — 2026-09-30, production credentials, read only
 
