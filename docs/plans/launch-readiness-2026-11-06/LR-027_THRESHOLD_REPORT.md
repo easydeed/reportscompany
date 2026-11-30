@@ -4,7 +4,7 @@ Design: `LR-027_OPERATIONAL_ALERTS.md`, section 8, step 2: "Observe for 48 h, co
 the proposed thresholds with real traffic, and adjust; **[JERRY] approves the values.**"
 
 This page is how that comparison is made. The numbers come from production, which only
-Jerry can read, so the results section stays empty until he runs the report.
+Jerry can read. His 120-hour run is written up under **Results**.
 
 ## Run it (Jerry)
 
@@ -98,7 +98,151 @@ Pinger settings:
   service offers one. A Cloudflare challenge page or a 503 ("ready": false) then counts as down.
 - **Schedule:** every 5 minutes; alert after 2 consecutive failures (design step 4).
 
-## Results
+## Results (Jerry's run, 120 h, production)
 
-_Pending Jerry's run. Paste the report's output here, or into the PR, and Claude Code writes up
-the recommendation against the rules above._
+| Signal | Recorded in 120 h | Recommendation |
+|---|---|---|
+| Every signal except `report_stuck` | Quiet: no incidents, no flapping, no near misses reported | **Keep the proposed values.** |
+| `report_stuck` | **1 incident, open 267 h, 18 members.** With alerts on it would have sent about 45 emails and 45 texts: the open, then a renotify every 6 h for 11 days. | **Keep 45 min.** Close the 18 old rows (below) **before** `OPS_ALERTS_ENABLED=1`. Fix the sweep so it cannot happen again. |
+
+### What the 18 `report_stuck` members are
+
+**Most likely the 18 rows D-062 found on 2026-09-09.** This is inferred from the code and the
+defect list, not confirmed. The query below confirms it.
+
+- **D-062** recorded "the 18 at `report_generations.status='processing'`": tasks that were
+  running when something killed the worker (a 300 s `task_time_limit` kill, an OOM, a restart).
+- The stale-run sweep built for D-062 (`schedules_tick.py`, the legacy path) marks the
+  **`schedule_runs`** row failed ("died while running …"). It **never touches the
+  `report_generations` row**. So those reports have stayed at `processing` ever since.
+- `report_stuck` counts every `processing` report older than 45 minutes and has **no
+  lookback**. It saw the 18 on its first run and has held them ever since. That is why the
+  incident has been open, without a break, since the monitor started (267 h) rather than a series
+  of trips.
+- The newer, recovery-tracked path (`scheduled_runs.write_terminal`, LR-023) **does** close the
+  report row. Only legacy rows, and manual reports, can be stranded this way.
+
+So these rows really are stuck: they will never finish, and nothing will close them. They are
+not live work either: they are leftovers of a known, already-diagnosed failure. The signal is
+reporting real stale data correctly, so the fix is **to the data and the sweep, not to the
+threshold.**
+
+### Confirm it (Jerry, read only)
+
+```
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/readonly/lr027_report_stuck_members.sql
+```
+
+- **Read only.** It runs in one `READ ONLY` transaction with a 30 s statement timeout, and it
+  ends with `ROLLBACK`.
+- **What it prints:** report IDs, statuses, dates and ages only. It prints no account, recipient,
+  address or report content. The output is safe to paste here.
+- **Row-level security.** `report_generations` and `schedule_runs` have it. The script sets the
+  admin read setting for its own transaction (`SET LOCAL`), so a role that is not the table owner
+  still sees the rows. Tested locally both ways: a non-owner role saw **0** report rows without
+  the setting and all of them with it.
+- **Query 0 is a check:** members against report rows found. If the two numbers differ, rows are
+  missing or hidden, and the rest of the output is incomplete.
+
+What to look for:
+
+| Output | Meaning |
+|---|---|
+| Query 1: all 18 created around 2026-09 or earlier, `age_days` in the tens, `schedule_run_status` = `failed` | **The D-062 leftovers.** Close them (below). |
+| Any member created in the last few days | A **new** stuck report. That is the alert working: investigate it before closing anything. |
+| `schedule_run_status` empty (NULL) | A manual (unscheduled) report. Nothing sweeps those at all (filed below). |
+| Query 2 shows `processing` rows in recent months | Rows are still being stranded today. The sweep fix below is needed before launch, not after. |
+
+### Close the 18 (a production write, Jerry authorizes it)
+
+**This must happen while alerts are still in observe mode.** Then the incident resolves silently.
+
+Why the order matters:
+- `ops_notify` sends nothing in observe mode, so the resolution sends nothing either.
+- `enqueue_renotifications` numbers each renotify from the incident's `opened_at`. If alerts
+  were switched on while this incident is still open, the first monitor run would immediately
+  **text "Still failing (264 h)"**, and text again every 6 h after that.
+
+Once Jerry has read query 1 and authorized it, take the confirmed IDs from it (no others), set
+the expected count, and run:
+
+```sql
+BEGIN;
+SET LOCAL app.current_user_role = 'ADMIN';
+UPDATE report_generations
+SET status = 'failed',
+    error = 'closed by operator: left processing by a worker kill before the stale-run sweep (D-062, LR-027)'
+WHERE id = ANY ('{<ids from query 1>}'::uuid[])
+  AND status = 'processing'                     -- never rewrites a row that has moved on
+  AND generated_at < now() - interval '7 days'; -- never a recent report
+-- psql prints UPDATE <n>. COMMIT only if n equals the number of IDs; otherwise ROLLBACK.
+COMMIT;
+```
+
+The monitor's next run reads zero members, and the incident resolves. No message is sent, because
+alerts are still in observe mode.
+
+Side effects, checked in code:
+- `report_generations` has no triggers.
+- Usage counts include `processing` rows (`usage.py:242`, `limit_checker.py:77`), but only for
+  the **current month** and only for **manual** reports. Rows from September do not change any
+  current allowance.
+- The rows' `schedule_runs` rows are already `failed`, so schedule history is unchanged.
+
+### Stop new ones (code, for Codex to file)
+
+1. **The legacy stale-run sweep should close the paired report row.** It already marks the
+   `schedule_runs` row failed. It should mark the `report_generations` row failed in the same
+   statement, with the same reason, for rows still `queued` or `processing`. LR-023's
+   `write_terminal` already does exactly this for tracked runs.
+2. **Manual reports have no sweep.** A manual report whose worker is killed is closed only by the
+   task itself.
+   - A row it leaves at `processing` stays there.
+   - It also counts against the account's manual allowance for that month, because usage counts
+     `processing`. The customer loses a report they never received.
+   - `report_stuck` will catch it, but nothing will close it.
+   - Suggested fix: the same sweep closes unscheduled `processing` rows older than a margin past
+     `task_time_limit`, for example the signal's own 45 minutes.
+
+**Not recommended: a lookback on `report_stuck`.** A lookback would have hidden the 18, but it
+would also hide any genuinely stuck report once it aged past the window: the incident would
+"resolve" with the report still broken. Excluding rows whose schedule run is already terminal is
+the narrower alternative, but it hides only the scheduled half, and only if the data is never
+fixed. Fixing the data and the sweep is better than either.
+
+### How an incident like this ends, today and proposed
+
+**Today an incident ends only one way.** A monitor run reads **zero members**, so its cause has to
+be fixed. Then it resolves and sends one recovery message.
+- There is **no acknowledge, mute or snooze**.
+- Every open incident renotifies every 6 h for as long as it is open: an email, plus a text on
+  the SMS signals. `report_stuck` is an SMS signal.
+- The cap of 10 texts a rolling hour limits bursts, not a slow drip. Eleven days of this incident
+  is 44 texts, none of them held by the cap.
+
+That is acceptable for a real outage, which someone is fixing. It is wrong for an incident like
+this one, where the cause is understood and the repair needs a decision and a scheduled write.
+
+**Options (Jerry decides):**
+
+| Option | What it does | Cost |
+|---|---|---|
+| **A. Acknowledge** (recommended) | A button on `/app/admin/ops`. Renotifies stop for that incident. A **new member** (a new stuck report) or a growth announcement still notifies and clears the acknowledgement. Resolution still sends the recovery message. | A migration (`ops_alerts.acknowledged_at`, `acknowledged_by`), so it waits for the one-migration-at-a-time slot. The admin action plus tests. |
+| **B. Slower renotify after the first day** | Text at 6 h. After 24 h, an email every 24 h and no further texts. | Code and tests only, no migration. Applies to every incident, real outages included. |
+| **C. Both** | B as the default. A covers the cases where an operator knows more. | Both of the above. |
+
+**Recommendation: C, with A first.** A long-open incident with an owner is exactly the case
+alerting should go quiet for. Never re-alerting on known members, while still alerting on new
+ones, keeps the alert's real value. B stops a forgotten incident from texting for days if no one
+acknowledges it.
+
+**Neither A nor B is needed before launch if the 18 are closed in observe mode.** No incident would
+then be open when alerts switch on. They are needed before the next one like it.
+
+### Decisions for Jerry
+
+1. Run the read-only query. Paste its output here, or say whether the 18 are all from about
+   2026-09.
+2. Authorize the one-time close of the confirmed IDs while still in observe mode, or don't.
+3. Pick the silencing option (A, B, C, or none for now).
+4. Approve the thresholds as proposed (all unchanged), in `DECISIONS_AND_LANES.md`.
