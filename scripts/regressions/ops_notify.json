@@ -37,8 +37,8 @@
  {
   "name": "LR-027 s3: a flapping re-open texts again",
   "file": "apps/worker/src/worker/ops_notify.py",
-  "old": "                 and not (event == \"open\" and flap_applies))",
-  "new": "                 )",
+  "old": "                 and not (event == \"open\" and flap_applies)\n",
+  "new": "\n",
   "test": "apps/worker/tests/test_ops_notify.py::test_recovery_queues_one_resolved_event_and_a_flap_reopens_by_email_only"
  },
  {
@@ -110,5 +110,19 @@
   "old": "        if channel == \"sms\":\n            cur.execute(\"SELECT pg_advisory_xact_lock(hashtext('ops_alert_sms_cap'))\")\n",
   "new": "        if channel == \"sms\":\n",
   "test": "apps/worker/tests/test_ops_notify.py::test_two_runs_claiming_different_rows_cannot_both_take_the_last_slot"
+ },
+ {
+  "name": "LR-027 option B: renotifies keep texting after a day",
+  "file": "apps/worker/src/worker/ops_notify.py",
+  "old": "                 and not (event.startswith(\"renotify:\") and not renotify_texts(event)))",
+  "new": "                 )",
+  "test": "apps/worker/tests/test_ops_notify.py::test_switching_alerts_on_under_a_long_open_incident_sends_one_email_and_no_text"
+ },
+ {
+  "name": "LR-027 option B: renotifies stay six-hourly after a day",
+  "file": "apps/worker/src/worker/ops_notify.py",
+  "old": "    return n if n < _DAILY_MARK else n - n % _DAILY_MARK",
+  "new": "    return n",
+  "test": "apps/worker/tests/test_ops_notify.py::test_after_a_day_an_open_incident_is_a_daily_email_and_never_a_text"
  }
 ]

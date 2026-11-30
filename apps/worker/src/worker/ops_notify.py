@@ -28,7 +28,10 @@ Events and channels:
   open         email; SMS when the key's SMS column says so. A re-open within
                30 minutes of the last resolution (flapping) is email only.
   update:<n>   new members, or growth past the stored bound: email only.
-  renotify:<n> every 6 hours while open: as `open`.
+  renotify:<n> while open, n = hours open / 6: every 6 hours for the first day,
+               as `open`; from 24 h, once a day (24, 48, 72 h ...) and EMAIL
+               ONLY (Jerry, 2026-11-30, option B). A long-open incident whose
+               cause is known cannot text every 6 hours for days.
   resolved     as `open` for the key, without the flap rule.
 SMS are capped at 10 PROVIDER ATTEMPTS an hour across all incidents,
 retries and uncertain outcomes included, reserved atomically at send time
@@ -48,6 +51,8 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 RENOTIFY_HOURS = 6
+DAILY_AFTER_HOURS = 24       # from here: one renotify a day, email only (option B)
+_DAILY_MARK = DAILY_AFTER_HOURS // RENOTIFY_HOURS
 SMS_CAP_PER_HOUR = 10
 MAX_ATTEMPTS = 5
 CLAIM_LEASE_MIN = 5          # > the 90 s run budget plus one 10 s provider call
@@ -139,6 +144,18 @@ def _note_sms_cap(cur, alert_id) -> None:
         _insert(cur, alert_id, event, "sms")
 
 
+def renotify_mark(n: int) -> int:
+    """The renotify due at 6-hour mark `n`: each mark in the first day, then
+    only whole days. Several runs inside one day map to the same mark, and the
+    (alert, event, channel) key makes it once."""
+    return n if n < _DAILY_MARK else n - n % _DAILY_MARK
+
+
+def renotify_texts(event: str) -> bool:
+    """A renotify texts only in the first day. Later ones are email only."""
+    return int(event.split(":")[1]) < _DAILY_MARK
+
+
 def enqueue(cur, alert_id, key: str, event: str, *, flapping: bool = False) -> list:
     """Create the notification rows for one announced event. Inert when off.
 
@@ -156,7 +173,8 @@ def enqueue(cur, alert_id, key: str, event: str, *, flapping: bool = False) -> l
     # second test within 30 minutes email-only, and the test prove nothing.
     flap_applies = flapping and key != "ops_test_alert"
     wants_sms = (sms_key and configured["sms"] and not event.startswith("update:")
-                 and not (event == "open" and flap_applies))
+                 and not (event == "open" and flap_applies)
+                 and not (event.startswith("renotify:") and not renotify_texts(event)))
     # The hourly SMS cap is enforced when a text is SENT (claim), not here.
     if wants_sms and _insert(cur, alert_id, event, "sms"):
         queued.append("sms")
@@ -179,7 +197,8 @@ def announce(cur, alert_id, key: str, monitor_event: str, *, flapping: bool = Fa
 
 
 def enqueue_renotifications(cur) -> int:
-    """Every open incident past each 6-hour mark gets `renotify:<n>`, once."""
+    """Every open incident gets `renotify:<n>` once per mark: each 6 hours in
+    the first day, then once a day (renotify_mark)."""
     if not enabled():
         return 0
     cur.execute("""SELECT id, key, floor(extract(epoch FROM now() - opened_at) / %s)::int
@@ -188,7 +207,7 @@ def enqueue_renotifications(cur) -> int:
                 (RENOTIFY_HOURS * 3600, RENOTIFY_HOURS))
     made = 0
     for alert_id, key, n in cur.fetchall():
-        if enqueue(cur, alert_id, key, f"renotify:{n}"):
+        if enqueue(cur, alert_id, key, f"renotify:{renotify_mark(n)}"):
             made += 1
     return made
 
@@ -314,6 +333,9 @@ def render(row: dict) -> dict:
                      f"(outcome unknown). Reconcile them in the admin ops view.</p>")
     if link:
         lines.append(f'<p><a href="{html.escape(link)}">Admin</a></p>')
+    if row["event"].startswith("renotify:") and not renotify_texts(row["event"]):
+        lines.append(f"<p>Open for over {DAILY_AFTER_HOURS} hours: reminders for this incident are now "
+                     f"one email a day, and no texts. New members and the recovery still notify.</p>")
     sms = f"TrendyReports ops: {label}: {consequence} ({row['key']}, {count}). {link}".strip()
     return {"subject": subject, "html": "\n".join(lines), "sms": sms}
 

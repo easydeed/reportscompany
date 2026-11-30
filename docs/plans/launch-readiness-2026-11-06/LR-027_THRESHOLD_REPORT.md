@@ -107,8 +107,15 @@ Pinger settings:
 
 ### What the 18 `report_stuck` members are
 
-**Most likely the 18 rows D-062 found on 2026-09-09.** This is inferred from the code and the
-defect list, not confirmed. The query below confirms it.
+**Confirmed by Jerry's query (2026-11-30): stale leftovers, not live failures.**
+- All 18 members were **created on 2026-04-12**. That is seven months old, not September as first
+  guessed.
+- All 18 schedule runs were already `failed`.
+- None is recent.
+
+They match the 18 `processing` rows that D-062's investigation counted on 2026-09-09. That
+investigation found rows stranded months earlier; it did not date them. The analysis below was
+written before the query and holds; only the date changed.
 
 - **D-062** recorded "the 18 at `report_generations.status='processing'`": tasks that were
   running when something killed the worker (a 300 s `task_time_limit` kill, an OOM, a restart).
@@ -148,7 +155,7 @@ What to look for:
 
 | Output | Meaning |
 |---|---|
-| Query 1: all 18 created around 2026-09 or earlier, `age_days` in the tens, `schedule_run_status` = `failed` | **The D-062 leftovers.** Close them (below). |
+| Query 1: all 18 created around 2026-09 or earlier (**actual: all 2026-04-12**), `age_days` in the tens or more, `schedule_run_status` = `failed` | **The D-062 leftovers.** Close them (below). |
 | Any member created in the last few days | A **new** stuck report. That is the alert working: investigate it before closing anything. |
 | `schedule_run_status` empty (NULL) | A manual (unscheduled) report. Nothing sweeps those at all (filed below). |
 | Query 2 shows `processing` rows in recent months | Rows are still being stranded today. The sweep fix below is needed before launch, not after. |
@@ -223,7 +230,7 @@ be fixed. Then it resolves and sends one recovery message.
 That is acceptable for a real outage, which someone is fixing. It is wrong for an incident like
 this one, where the cause is understood and the repair needs a decision and a scheduled write.
 
-**Options (Jerry decides):**
+**Options** (Jerry chose **B** on 2026-11-30; see below):
 
 | Option | What it does | Cost |
 |---|---|---|
@@ -231,7 +238,7 @@ this one, where the cause is understood and the repair needs a decision and a sc
 | **B. Slower renotify after the first day** | Text at 6 h. After 24 h, an email every 24 h and no further texts. | Code and tests only, no migration. Applies to every incident, real outages included. |
 | **C. Both** | B as the default. A covers the cases where an operator knows more. | Both of the above. |
 
-**Recommendation: C, with A first.** A long-open incident with an owner is exactly the case
+**Recommendation (before the decision): C, with A first.** A long-open incident with an owner is exactly the case
 alerting should go quiet for. Never re-alerting on known members, while still alerting on new
 ones, keeps the alert's real value. B stops a forgotten incident from texting for days if no one
 acknowledges it.
@@ -239,10 +246,41 @@ acknowledges it.
 **Neither A nor B is needed before launch if the 18 are closed in observe mode.** No incident would
 then be open when alerts switch on. They are needed before the next one like it.
 
-### Decisions for Jerry
+### Jerry's decisions (2026-11-30)
 
-1. Run the read-only query. Paste its output here, or say whether the 18 are all from about
-   2026-09.
-2. Authorize the one-time close of the confirmed IDs while still in observe mode, or don't.
-3. Pick the silencing option (A, B, C, or none for now).
-4. Approve the thresholds as proposed (all unchanged), in `DECISIONS_AND_LANES.md`.
+1. **Thresholds: approved unchanged.** To be recorded in `DECISIONS_AND_LANES.md` (Codex).
+2. **Option B is chosen. A is deferred until after the pilot.** It is built in this PR (`ops_notify.renotify_mark`, `renotify_texts`).
+   - Renotifies come every 6 h for the first 24 h, as before.
+   - From 24 h: one email a day (24, 48, 72 h …) and **no texts**.
+   - The daily email says reminders are now daily and email only.
+   - New members and the recovery notify as before.
+   - The threshold report's message estimate uses the same rule.
+   - Effect on this incident: switching alerts on while it was still open would now send **one email ("Still failing (264 h)") and no text**. Under the old rule, the first run sent a text and kept texting every 6 h. Over 267 h, the same incident now comes to **15 emails and 4 texts**, against 45 and 45 before. Both figures are covered by tests.
+3. **The `report_stuck` query: done.**
+   - All 18 were created 2026-04-12, all their schedule runs were `failed`, and none is recent.
+   - Jerry authorized the close of those 18 IDs, and Cursor ran it on 2026-11-30, in observe mode.
+   - The next monitor run should read zero members and resolve the incident with no message sent.
+   - To be confirmed from production (Claude Code has no production access) with the check below.
+
+### Confirming the resolution (Jerry, read only)
+
+```sql
+BEGIN TRANSACTION READ ONLY;
+SET LOCAL app.current_user_role = 'ADMIN';
+-- Expect: the incident has resolved_at set, a few minutes after the close.
+SELECT opened_at, resolved_at, member_count FROM ops_alerts
+WHERE key = 'report_stuck' ORDER BY opened_at DESC LIMIT 3;
+-- Expect 0: observe mode queues no notifications.
+SELECT count(*) AS notifications FROM ops_alert_notifications n
+JOIN ops_alerts a ON a.id = n.alert_id WHERE a.key = 'report_stuck';
+-- Expect 0: nothing report_stuck would still count.
+SELECT count(*) AS still_stuck FROM report_generations
+WHERE status = 'processing' AND generated_at < LOCALTIMESTAMP - interval '45 minutes';
+ROLLBACK;
+```
+
+- The monitor runs every 5 minutes, so `resolved_at` should be set within about 5 minutes of
+  the close.
+- If `still_stuck` is not 0, something else is stuck: run `lr027_report_stuck_members.sql` again.
+- If no row has `resolved_at` set and `still_stuck` is 0, the monitor is not running. Check
+  `/ready` (`ticker`, `worker`).

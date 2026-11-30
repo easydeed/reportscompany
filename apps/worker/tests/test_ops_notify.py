@@ -192,6 +192,40 @@ def test_a_still_open_incident_is_renotified_every_six_hours_once(conn, on):
     assert renotify == [("renotify:2", "email"), ("renotify:2", "sms")]
 
 
+def renotified_at(conn, hours):
+    """Age the open incident to `hours` and run the renotify pass three times."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE ops_alerts SET opened_at = now() - %s * interval '1 hour' "
+                    "WHERE resolved_at IS NULL", (hours,))
+    conn.commit()
+    for _ in range(3):
+        with conn.cursor() as cur:
+            ops_notify.enqueue_renotifications(cur)
+        conn.commit()
+    return sorted((e, ch) for _, e, ch, *_ in rows(conn) if e.startswith("renotify:"))
+
+
+def test_after_a_day_an_open_incident_is_a_daily_email_and_never_a_text(conn, on):
+    """Jerry, 2026-11-30, option B: texts at 6, 12 and 18 h; from 24 h one email a day, no texts."""
+    trip(conn)
+    assert renotified_at(conn, 18.5) == [("renotify:3", "email"), ("renotify:3", "sms")]
+    later = [("renotify:3", "email"), ("renotify:3", "sms"), ("renotify:4", "email")]
+    assert renotified_at(conn, 24.5) == later                 # 24 h: an email, no text
+    assert renotified_at(conn, 30.5) == later                 # 30 h: nothing (the old 6-hourly text)
+    assert renotified_at(conn, 47.9) == later
+    assert renotified_at(conn, 48.1) == later + [("renotify:8", "email")]
+
+
+def test_switching_alerts_on_under_a_long_open_incident_sends_one_email_and_no_text(conn, on, providers):
+    """The 120 h report's report_stuck incident: open 267 h when alerts switch on."""
+    trip(conn)
+    assert renotified_at(conn, 267) == [("renotify:44", "email")]
+    dispatch(conn)
+    mail = [m for m in providers.emails if "Still failing (264 h)" in m["subject"]]
+    assert len(mail) == 1 and "one email a day, and no texts" in mail[0]["html"]
+    assert not any("Still failing" in t["body"] for t in providers.texts)
+
+
 def test_twelve_texts_wanted_send_ten_and_one_cap_notice(conn, on, providers):
     keys = [s.key for s in ops_signals.SIGNALS if s.sms][:6]
     assert len(keys) == 6

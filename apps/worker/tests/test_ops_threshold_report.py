@@ -134,6 +134,17 @@ def test_message_load_follows_the_sender_rules():
     assert load["max_texts_in_any_hour"] == 1 and load["texts_held_by_cap"] == 0   # texts 1 h apart: separate windows
 
 
+def test_message_load_counts_daily_email_only_renotifies_after_a_day():
+    """Option B (Jerry, 2026-11-30). The 120 h report's report_stuck incident, open 267 h:
+    the old rule was 45 emails and 45 texts. Now: open + 6/12/18 h texts, then a daily email."""
+    rows = [{"key": "report_stuck", "opened": at(0), "resolved": None, "members": 18,
+             "truncated": False, "batches": 1}]
+    load = report_mod.message_load(rows, at(267))
+    # emails: open 1 + renotifies at 6, 12, 18 h (3) + daily at 24 ... 264 h (11) = 15
+    # texts:  open 1 + 6, 12, 18 h (3) = 4
+    assert load["by_key"]["report_stuck"] == {"emails": 15, "texts": 4, "flapped_opens": 0}
+
+
 def test_the_report_carries_counts_never_identities(conn):
     cur = conn.cursor()
     cur.execute("INSERT INTO ops_alerts (key, opened_at, resolved_at, member_count) "
