@@ -113,6 +113,8 @@ Scope incorporates Claude review at `821f71ad`; evidence references are from aud
 
 **Decision:** Jerry approved full access for active/trialing; past_due retains paid access seven days, then Free; incomplete/unpaid get Free. API and worker both need changing because the webhook currently writes the price plan regardless of status. Use an authoritative persisted grace start that replay cannot extend. Apply period-end downgrade policy. Paused and any otherwise unaddressed states still require a decision; do not invent it.
 
+**Inventory correction (Jerry, November 30):** the LR-012 catalog-price query returned 11 missing subscriptions: ten `affiliate` sponsors billed outside Stripe, plus one `pro` account awaiting Jerry's comp/test classification. Catalog `stripe_price_id` presence is not proof of Stripe billing. LR-013 separates REGULAR self-serve candidates from externally billed INDUSTRY_AFFILIATE/TITLE_COMPANY accounts, retains actual Stripe-binding observations across all types, and breaks counts down by type and plan. Missing-subscription counts are review candidates, never automatic entitlement changes or backfill. `scripts/readonly/lr013_pro_without_subscription.sql` returns only the pro account's ID and name for Jerry. Preserve manually assigned/comped access pending that classification; do not infer a payment failure from a missing subscription.
+
 ## LR-014 Prevent duplicate subscription checkout
 
 **Branch:** `fix/lr-014-single-subscription-checkout` · **Gate:** PAID · **Hours:** 5–9 · **Depends:** LR-012 and LR-013.
