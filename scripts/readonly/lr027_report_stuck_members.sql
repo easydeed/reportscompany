@@ -9,7 +9,11 @@
 -- kills before the stale-run sweep existed. That sweep marks the SCHEDULE RUN
 -- failed but never touches the report row, so those rows stay 'processing'
 -- for ever, and report_stuck (no lookback) counts them on every run.
--- This query shows whether the 18 members are those leftovers or something new.
+-- That is a likely explanation, not a confirmed identity: D-062 recorded no IDs. This query
+-- shows the members' real ages and schedule-run statuses. A run at `needs_review` is an
+-- intentional LR-023 hold (uncertain send), not abandoned work: never close it as a leftover.
+-- 2026-11-30 run: all 18 created 2026-04-12, schedule runs failed; closed on Jerry's
+-- authorization (UPDATE 18).
 --
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/readonly/lr027_report_stuck_members.sql
 

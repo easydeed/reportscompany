@@ -103,21 +103,25 @@ Pinger settings:
 | Signal | Recorded in 120 h | Recommendation |
 |---|---|---|
 | Every signal except `report_stuck` | Quiet: no incidents, no flapping, no near misses reported | **Keep the proposed values.** |
-| `report_stuck` | **1 incident, open 267 h, 18 members.** With alerts on it would have sent about 45 emails and 45 texts: the open, then a renotify every 6 h for 11 days. | **Keep 45 min.** Close the 18 old rows (below) **before** `OPS_ALERTS_ENABLED=1`. Fix the sweep so it cannot happen again. |
+| `report_stuck` | **1 incident, open 267 h, 18 members.** With alerts on it would have sent about 45 emails and 45 texts: the open, then a renotify every 6 h for 11 days. | **Keep 45 min.** Close the 18 old rows **before** `OPS_ALERTS_ENABLED=1` (**done 2026-11-30, `UPDATE 18`**, below). Fix the sweeps (D-408, D-409). |
 
 ### What the 18 `report_stuck` members are
 
-**Confirmed by Jerry's query (2026-11-30): stale leftovers, not live failures.**
+**Measured by Jerry's query (2026-11-30): stale leftovers, not live failures.**
 - All 18 members were **created on 2026-04-12**. That is seven months old, not September as first
   guessed.
 - All 18 schedule runs were already `failed`.
 - None is recent.
 
-They match the 18 `processing` rows that D-062's investigation counted on 2026-09-09. That
-investigation found rows stranded months earlier; it did not date them. The analysis below was
-written before the query and holds; only the date changed.
+**Closed 2026-11-30** on Jerry's authorization of those 18 IDs: Cursor ran the correction, and it
+reported `UPDATE 18`.
 
-- **D-062** recorded "the 18 at `report_generations.status='processing'`": tasks that were
+**Their identity with D-062's 18 is not confirmed.** D-062 counted 18 `processing` rows on
+2026-09-09 but recorded no IDs, so the same count is consistent with D-062, not proof. What the
+query does establish for these 18 is the measured part: their age, and that their schedule runs
+had already failed. The explanation below is the most likely mechanism, not a confirmed history.
+
+- **D-062** (the likely origin, unconfirmed) recorded "the 18 at `report_generations.status='processing'`": tasks that were
   running when something killed the worker (a 300 s `task_time_limit` kill, an OOM, a restart).
 - The stale-run sweep built for D-062 (`schedules_tick.py`, the legacy path) marks the
   **`schedule_runs`** row failed ("died while running …"). It **never touches the
@@ -126,11 +130,17 @@ written before the query and holds; only the date changed.
   lookback**. It saw the 18 on its first run and has held them ever since. That is why the
   incident has been open, without a break, since the monitor started (267 h) rather than a series
   of trips.
-- The newer, recovery-tracked path (`scheduled_runs.write_terminal`, LR-023) **does** close the
-  report row. Only legacy rows, and manual reports, can be stranded this way.
+- The newer, recovery-tracked path (`scheduled_runs.write_terminal`, LR-023) closes the report
+  row for every terminal status **except `needs_review`** (Codex #335):
+  - A tracked send whose outcome is uncertain is held **on purpose**. The run is `needs_review`,
+    and its report row is left as it was, which can be `processing`.
+  - `report_stuck` counts such a row too.
+  - It is not abandoned work. It is resolved through the needs-review procedure, never by the
+    correction below.
+- Otherwise, only legacy rows and manual reports can be stranded this way.
 
-So these rows really are stuck: they will never finish, and nothing will close them. They are
-not live work either: they are leftovers of a known, already-diagnosed failure. The signal is
+The 18 had failed schedule runs and were seven months old, so they were not live work and not
+needs-review holds. The signal is
 reporting real stale data correctly, so the fix is **to the data and the sweep, not to the
 threshold.**
 
@@ -157,7 +167,8 @@ What to look for:
 |---|---|
 | Query 1: all 18 created around 2026-09 or earlier (**actual: all 2026-04-12**), `age_days` in the tens or more, `schedule_run_status` = `failed` | **The D-062 leftovers.** Close them (below). |
 | Any member created in the last few days | A **new** stuck report. That is the alert working: investigate it before closing anything. |
-| `schedule_run_status` empty (NULL) | A manual (unscheduled) report. Nothing sweeps those at all (filed below). |
+| `schedule_run_status` empty (NULL) | A manual (unscheduled) report. Nothing sweeps those at all (D-409). |
+| `schedule_run_status` = `needs_review` | **An intentional hold** (LR-023): a send whose outcome is uncertain. **Never close it with the correction below.** Resolve it through the needs-review procedure. |
 | Query 2 shows `processing` rows in recent months | Rows are still being stranded today. The sweep fix below is needed before launch, not after. |
 
 ### Close the 18 (a production write, Jerry authorizes it)
@@ -170,21 +181,59 @@ Why the order matters:
   were switched on while this incident is still open, the first monitor run would immediately
   **text "Still failing (264 h)"**, and text again every 6 h after that.
 
-Once Jerry has read query 1 and authorized it, take the confirmed IDs from it (no others), set
-the expected count, and run:
+**What ran on 2026-11-30:** Jerry authorized the 18 IDs from query 1, and Cursor ran the
+correction, which reported `UPDATE 18`.
+
+**For any future correction, use this form** (Codex #335 P1).
+- In the earlier draft the count check was only a comment, followed by an unconditional `COMMIT`.
+  Pasted as written, a partial match would have committed a partial repair.
+- Here the check runs in the database. On any mismatch it raises an exception, the transaction is
+  aborted, and the `COMMIT` that follows only rolls back. Nothing is changed.
+- It refuses all of these:
+  - a list whose length is not the expected count;
+  - duplicate IDs;
+  - any row that no longer matches (already moved on, too recent, or a `needs_review` hold);
+  - and so, any updated count other than the expected one.
+
+Put the confirmed IDs and their number on the two marked lines:
 
 ```sql
 BEGIN;
 SET LOCAL app.current_user_role = 'ADMIN';
-UPDATE report_generations
-SET status = 'failed',
-    error = 'closed by operator: left processing by a worker kill before the stale-run sweep (D-062, LR-027)'
-WHERE id = ANY ('{<ids from query 1>}'::uuid[])
-  AND status = 'processing'                     -- never rewrites a row that has moved on
-  AND generated_at < now() - interval '7 days'; -- never a recent report
--- psql prints UPDATE <n>. COMMIT only if n equals the number of IDs; otherwise ROLLBACK.
-COMMIT;
+DO $$
+DECLARE
+  ids      uuid[] := '{<ids from query 1>}';   -- the confirmed IDs, no others
+  expected int    := 0;                       -- how many there are
+  updated  int;
+BEGIN
+  IF cardinality(ids) <> expected
+     OR (SELECT count(DISTINCT x) FROM unnest(ids) x) <> expected THEN
+    RAISE EXCEPTION 'expected % distinct ids, got % (% distinct): nothing changed',
+      expected, cardinality(ids), (SELECT count(DISTINCT x) FROM unnest(ids) x);
+  END IF;
+  UPDATE report_generations g
+  SET status = 'failed',
+      error = 'closed by operator: left processing by a worker kill (LR-027)'
+  WHERE g.id = ANY (ids)
+    AND g.status = 'processing'                     -- never a row that has moved on
+    AND g.generated_at < now() - interval '7 days'  -- never a recent report
+    AND NOT EXISTS (SELECT 1 FROM schedule_runs r   -- never an intentional needs-review hold
+                    WHERE r.report_run_id = g.id AND r.status = 'needs_review');
+  GET DIAGNOSTICS updated = ROW_COUNT;
+  IF updated <> expected THEN
+    RAISE EXCEPTION 'expected % rows, matched %: nothing changed', expected, updated;
+  END IF;
+END $$;
+COMMIT;   -- after an exception psql reports ROLLBACK here; nothing was written
 ```
+
+Tested locally, pasted as written:
+- Three IDs: one old `processing`, one recent `processing`, one old `needs_review` hold.
+  - With `expected` = 3: the exception is raised, psql reports `ROLLBACK`, and all three rows are
+    unchanged.
+  - With 2 given but 3 expected: refused before any update.
+  - With a duplicate ID: refused.
+- One matching ID with `expected` = 1: committed, and the row is `failed`.
 
 The monitor's next run reads zero members, and the incident resolves. No message is sent, because
 alerts are still in observe mode.
@@ -192,17 +241,17 @@ alerts are still in observe mode.
 Side effects, checked in code:
 - `report_generations` has no triggers.
 - Usage counts include `processing` rows (`usage.py:242`, `limit_checker.py:77`), but only for
-  the **current month** and only for **manual** reports. Rows from September do not change any
+  the **current month** and only for **manual** reports. Rows from April do not change any
   current allowance.
 - The rows' `schedule_runs` rows are already `failed`, so schedule history is unchanged.
 
-### Stop new ones (code, for Codex to file)
+### Stop new ones (code; Codex is filing D-408 and D-409)
 
-1. **The legacy stale-run sweep should close the paired report row.** It already marks the
+1. **D-408: the legacy stale-run sweep should close the paired report row.** It already marks the
    `schedule_runs` row failed. It should mark the `report_generations` row failed in the same
    statement, with the same reason, for rows still `queued` or `processing`. LR-023's
    `write_terminal` already does exactly this for tracked runs.
-2. **Manual reports have no sweep.** A manual report whose worker is killed is closed only by the
+2. **D-409: manual reports have no sweep.** A manual report whose worker is killed is closed only by the
    task itself.
    - A row it leaves at `processing` stays there.
    - It also counts against the account's manual allowance for that month, because usage counts
@@ -258,7 +307,7 @@ then be open when alerts switch on. They are needed before the next one like it.
    - Effect on this incident: switching alerts on while it was still open would now send **one email ("Still failing (264 h)") and no text**. Under the old rule, the first run sent a text and kept texting every 6 h. Over 267 h, the same incident now comes to **15 emails and 4 texts**, against 45 and 45 before. Both figures are covered by tests.
 3. **The `report_stuck` query: done.**
    - All 18 were created 2026-04-12, all their schedule runs were `failed`, and none is recent.
-   - Jerry authorized the close of those 18 IDs, and Cursor ran it on 2026-11-30, in observe mode.
+   - Jerry authorized the close of those 18 IDs, and Cursor ran it on 2026-11-30, in observe mode: `UPDATE 18`.
    - The next monitor run should read zero members and resolve the incident with no message sent.
    - To be confirmed from production (Claude Code has no production access) with the check below.
 
