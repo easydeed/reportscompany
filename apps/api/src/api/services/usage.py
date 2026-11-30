@@ -76,7 +76,7 @@ def resolve_plan_for_account(cur, account_id: str) -> Dict[str, Any]:
     """
     cur.execute("""
         SELECT
-            effective_account_plan(a.plan_slug,a.plan_downgrade_at,a.plan_downgrade_to) AS plan_slug,
+            effective_account_plan(a) AS plan_slug,
             a.monthly_report_limit_override,
             a.account_type,
             p.plan_name,
@@ -92,7 +92,7 @@ def resolve_plan_for_account(cur, account_id: str) -> Dict[str, Any]:
             a.schedules_limit_override,
             a.property_reports_limit_override
         FROM accounts a
-        LEFT JOIN plans p ON effective_account_plan(a.plan_slug,a.plan_downgrade_at,a.plan_downgrade_to) = p.plan_slug
+        LEFT JOIN plans p ON effective_account_plan(a) = p.plan_slug
         WHERE a.id = %s::uuid
     """, (account_id,))
 

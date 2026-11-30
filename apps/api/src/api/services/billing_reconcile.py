@@ -1,9 +1,23 @@
 """LR-012 apply authoritative customer-bound state after the account advisory lock."""
 import time
 from .billing_lock import lock_account, BudgetCursor
+from .billing_entitlements import past_due_anchor, persist_payment_state
 from .billing_provider import subscriptions, choose_snapshot
 from .billing_state import update_account_billing_state
 from .plan_lookup import get_plan_slug_for_stripe_price
+
+
+def _restrict_observation(cur,e,snapshot,reason,budget):
+    # Validated customer/subscription facts may restrict access even when a
+    # price or delinquency date needs review. They must never grant new access.
+    restricted = snapshot['status'] in ('past_due','incomplete','unpaid','paused','incomplete_expired')
+    if restricted:
+        if snapshot.get('_past_due_since') is not None:
+            persist_payment_state(cur,e['account_id'],snapshot['status'],
+                                  snapshot['_past_due_since'],snapshot['_past_due_invoice'],snapshot.get('_recovered_invoice'))
+        cur.execute('UPDATE accounts SET billing_status=%s WHERE id=%s::uuid',
+                    (snapshot['status'],e['account_id']))
+    return 'quarantined', reason, restricted, budget
 
 
 def reconcile(cur, e, cursor_guard):
@@ -20,7 +34,10 @@ def reconcile(cur, e, cursor_guard):
     cur.execute('SELECT count(*) FROM accounts WHERE stripe_customer_id=%s', (binding[0],))
     if cur.fetchone()[0] != 1:
         return 'quarantined', 'customer_binding_ambiguous', False, budget
-    inventory = subscriptions(binding[0], e['livemode'])
+    cur.execute('SELECT billing_past_due_invoice FROM accounts WHERE id=%s::uuid',(e['account_id'],))
+    previous_invoice=cur.fetchone()[0]
+    inventory = (subscriptions(binding[0], e['livemode'],previous_invoice) if previous_invoice
+                 else subscriptions(binding[0], e['livemode']))
     snapshot, reason = choose_snapshot(inventory, e, binding[1])
     budget.end = min(budget.end, time.monotonic()+4)
     if cursor_guard(cur, e):
@@ -32,13 +49,24 @@ def reconcile(cur, e, cursor_guard):
     if not current or current[:2] != binding:
         return 'quarantined', 'binding_changed', False, budget
     if reason:
-        return 'quarantined', reason, False, budget
+        return (_restrict_observation(cur,e,snapshot,reason,budget) if snapshot
+                else ('quarantined', reason, False, budget))
     if snapshot['subscription_id'] != e['subscription_id'] and snapshot['subscription_id'] == current[1]:
         return 'ignored', 'obsolete_subscription', False, budget
+    since, invoice = None, None
+    if snapshot['status'] == 'past_due':
+        since, invoice, recovered, reason = past_due_anchor(inventory,e['customer_id'],snapshot['subscription_id'],e['livemode'])
+        if reason:
+            return _restrict_observation(cur,e,snapshot,reason,budget)
+        cur.execute('SELECT to_timestamp(%s) <= now()', (since,))
+        if not cur.fetchone()[0]:
+            return _restrict_observation(cur,e,snapshot,'past_due_anchor_future',budget)
+        snapshot['_past_due_since'],snapshot['_past_due_invoice'] = since,invoice
+        snapshot['_recovered_invoice'] = recovered
     terminal = snapshot['event_type'].endswith('.deleted')
     plan = 'free' if terminal else get_plan_slug_for_stripe_price(cur, snapshot['price_id'])
     if not plan:
-        return 'quarantined', 'price_unmapped', False, budget
+        return _restrict_observation(cur,e,snapshot,'price_unmapped',budget)
     period = snapshot['period_end']
     deferred = terminal or snapshot['cancel_at_period_end']
     lower = False
@@ -50,12 +78,12 @@ def reconcile(cur, e, cursor_guard):
         if old and new and all(v is not None for v in (*old, *new)):
             lower, higher = any(n < o for n,o in zip(new,old)), any(n > o for n,o in zip(new,old))
             if (lower and higher) or (not lower and not higher):
-                return 'quarantined', 'plan_transition_ambiguous', False, budget
+                return _restrict_observation(cur,e,snapshot,'plan_transition_ambiguous',budget)
             deferred = deferred or lower
         elif current[1] is not None:
-            return 'quarantined', 'plan_transition_ambiguous', False, budget
+            return _restrict_observation(cur,e,snapshot,'plan_transition_ambiguous',budget)
     if deferred and not period:
-        return 'quarantined', 'period_shape_unsupported', False, budget
+        return _restrict_observation(cur,e,snapshot,'period_shape_unsupported',budget)
     # Cancellation and paid downgrades keep the current plan until the provider period ends.
     cur.execute('SELECT %s::bigint IS NOT NULL AND to_timestamp(%s) > now()', (period, period))
     future = cur.fetchone()[0]
@@ -64,13 +92,14 @@ def reconcile(cur, e, cursor_guard):
         kept_plan = plan if snapshot['cancel_at_period_end'] and not terminal and not lower else current[2]
         cur.execute("""UPDATE accounts SET plan_slug=%s,plan_downgrade_at=to_timestamp(%s),plan_downgrade_to=%s,
             billing_status=%s,stripe_subscription_id=%s WHERE id=%s::uuid""",
-            (kept_plan,period,target,'cancel_at_period_end' if target == 'free' else snapshot['status'],
+            (kept_plan,period,target,snapshot['status'],
              snapshot['subscription_id'],e['account_id']))
     else:
         cur.execute("""UPDATE accounts SET plan_slug=%s,plan_downgrade_at=NULL,plan_downgrade_to=NULL
             WHERE id=%s::uuid""", (plan,e['account_id']))
         update_account_billing_state(cur, account_id=e['account_id'],
             subscription=None if terminal else {'id':snapshot['subscription_id'],'status':snapshot['status']})
+    persist_payment_state(cur,e['account_id'],snapshot['status'],since,invoice,snapshot.get('_recovered_invoice'))
     cur.execute("""UPDATE billing_subscription_cursors SET created=%s,event_id=%s
         WHERE livemode=%s AND subscription_id=%s""",
         (e['created'],e['event_id'],e['livemode'],e['subscription_id']))

@@ -19,6 +19,7 @@ from ..config.billing import checkout_available
 from ..services.branding_urls import check_image_urls
 from ..services.brand_resolver import resolve_brand
 from ..theme_registry import SELECTABLE_THEME_IDS
+from ..services.timefmt import utc_iso
 
 router = APIRouter(prefix="/v1")
 
@@ -136,7 +137,7 @@ def get_account(request: Request, account_id: str = Depends(require_account_id))
                    a.logo_url, a.footer_logo_url, a.email_logo_url, a.email_footer_logo_url,
                    a.primary_color, a.secondary_color,
                    a.subscription_status, a.monthly_report_limit, a.api_rate_limit,
-                   effective_account_plan(a.plan_slug,a.plan_downgrade_at,a.plan_downgrade_to) AS plan_slug, a.billing_status, a.stripe_customer_id,
+                   effective_account_plan(a) AS plan_slug, a.billing_status, a.stripe_customer_id,
                    a.default_theme_id,
                    a.account_type, a.parent_account_id::text,
                    pa.name AS parent_company_name
@@ -265,7 +266,7 @@ def patch_branding(payload: BrandingPatch, request: Request, account_id: str = D
                    a.logo_url, a.footer_logo_url, a.email_logo_url, a.email_footer_logo_url,
                    a.primary_color, a.secondary_color,
                    a.subscription_status, a.monthly_report_limit, a.api_rate_limit,
-                   effective_account_plan(a.plan_slug,a.plan_downgrade_at,a.plan_downgrade_to) AS plan_slug, a.billing_status, a.stripe_customer_id,
+                   effective_account_plan(a) AS plan_slug, a.billing_status, a.stripe_customer_id,
                    a.default_theme_id,
                    a.account_type, a.parent_account_id::text,
                    pa.name AS parent_company_name
@@ -427,10 +428,17 @@ def get_current_account_plan_usage(request: Request, account_id: str = Depends(r
         # Account meta (for billing UI)
         cur.execute("""
             SELECT
-                id::text, name, account_type, plan_slug,
+                id::text, name, account_type, effective_account_plan(a),
                 monthly_report_limit_override,
-                sponsor_account_id::text, billing_status
-            FROM accounts WHERE id = %s::uuid
+                sponsor_account_id::text, billing_status,
+                stripe_customer_id IS NOT NULL,
+                CASE WHEN billing_status='past_due' AND billing_past_due_since IS NOT NULL
+                     THEN billing_past_due_since + interval '168 hours' END,
+                COALESCE(billing_status='past_due' AND billing_past_due_since IS NOT NULL
+                    AND billing_past_due_since + interval '168 hours' > now()
+                    AND effective_account_plan(a) <> 'free',false),
+                plan_slug
+            FROM accounts a WHERE id = %s::uuid
         """, (account_id,))
         acc_row = cur.fetchone()
         if not acc_row:
@@ -444,6 +452,10 @@ def get_current_account_plan_usage(request: Request, account_id: str = Depends(r
             "monthly_report_limit_override": acc_row[4],
             "sponsor_account_id":           acc_row[5],
             "billing_status":               acc_row[6],
+            "has_stripe_customer":          acc_row[7],
+            "past_due_grace_until":         utc_iso(acc_row[8]),
+            "in_past_due_grace":            acc_row[9],
+            "stored_plan_slug":             acc_row[10],
             # The checkout route's own rule (config/billing.py), so the app
             # hides Upgrade exactly where the API would refuse it.
             "checkout_available":           checkout_available(acc_row[2], acc_row[5]),
@@ -454,7 +466,7 @@ def get_current_account_plan_usage(request: Request, account_id: str = Depends(r
 
         # Stripe billing info from plan catalog
         catalog    = get_plan_catalog(cur)
-        plan_entry = catalog.get(account_info["plan_slug"])
+        plan_entry = catalog.get(account_info["stored_plan_slug"])
         stripe_billing = None
         if plan_entry and plan_entry.stripe_billing:
             stripe_billing = {

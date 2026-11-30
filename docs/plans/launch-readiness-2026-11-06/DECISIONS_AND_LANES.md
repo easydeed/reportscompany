@@ -11,6 +11,7 @@ The review verdict is **AMEND, then start**. All findings hold. The amendments i
 | Active and trialing payment status | Full plan access. | API and worker resolve the same allowance. |
 | Past due | Keep plan access for seven days, then Free. | Persist/derive an authoritative grace start; test the seventh-day boundary and recovery before expiry. Replayed events cannot restart grace. |
 | Incomplete and unpaid | Free. | Paid price alone does not grant paid access. |
+| Paused and incomplete_expired (November 30) | Free until authoritative active/trialing restores paid access. | API and worker agree; cancellation retains its approved period-end rule. |
 | Upgrades | Effective immediately, prorated. | Stripe test-mode invoice and access state agree. |
 | Downgrades | Effective at period end. | Retain paid access through the approved period; worker and API apply the same transition. |
 | Duplicate subscriptions | One per customer; another checkout directs the customer to the billing portal. | Handle concurrent customer creation and pending checkout so two Stripe customers/sessions cannot bypass this rule. |
@@ -36,7 +37,6 @@ The review verdict is **AMEND, then start**. All findings hold. The amendments i
 - November 9 scope decision: defer LR-032–LR-051's broader backlog until after the pilot. Bring forward only D-188/D-106/D-168 numeric repairs (Claude after LR-018) and D-014/D-274 read-only production hierarchy/RLS verification (Codex). No full additional backlog budget is approved. New confirmed isolation or wrong-number defects still trigger the pilot stop rule.
 - D-332 ownership is settled: Claude LR-023 owns schedules_tick.py and the contradictory account-email copy; Codex LR-015 supplies the manual allowance function and coordinates the wizard copy. The November 9 rule above is approved; it is no longer an open policy question.
 - GitHub identity is settled: no separate reviewer account and no required GitHub approval. Preserve the current-head cross-agent PASS comment before an ordinary merge, with passing enforced checks. Jerry alone handles emergencies.
-- Paused subscription access and any unaddressed Stripe states require an explicit policy before LR-013 closes. Cancellation follows the approved effective-period rules; do not infer immediate Free from a missing period field.
 - Define how the 20-per-visitor budget identifies visitors, handles shared networks, and behaves during limiter outage. The amount is approved; trusted attribution and abuse resistance still need design and review.
 - Pilot/launch peak volume, latency ceilings, provider cost/margin targets, and operator alert destination/access must be documented for LR-027/LR-029. Recovery targets and cohort are already approved. Alert channels and the uptime-check test method were approved November 18 (table above). LR-027 still needs: the operator's email and phone set in Render, the uptime-check account, threshold approval after observe mode, and any quiet hours or second contact.
 - PCT legal must confirm consent wording and retention. No date-based deletion is authorized by this packet.

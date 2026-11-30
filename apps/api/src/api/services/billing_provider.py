@@ -11,7 +11,7 @@ from .billing_network import configure
 PROVIDER_SECONDS = 6
 
 
-async def _request(operation, params):
+async def _request(operation, params, previous_invoice=None):
     started = time.monotonic()
     transport = stripe.HTTPXClient(timeout=httpx.Timeout(2, connect=2, read=2, write=2, pool=1),
                                   allow_sync_methods=False)
@@ -21,17 +21,29 @@ async def _request(operation, params):
             client = stripe.StripeClient(STRIPE_SECRET_KEY, stripe_version='2025-10-29.clover',
                                          max_network_retries=0, http_client=transport)
             if operation == 'list':
-                return await client.subscriptions.list_async(params)
+                inventory = await client.subscriptions.list_async(params)
+                rows = inventory.get('data') if isinstance(inventory, Mapping) else None
+                pending = [s for s in rows if isinstance(s, Mapping) and s.get('status') == 'past_due'] if isinstance(rows, list) else []
+                if len(pending) == 1 and inventory.get('has_more') is False:
+                    inventory['_past_due_invoices'] = await client.invoices.list_async({
+                        'customer':params['customer'],'subscription':pending[0]['id'],
+                        'status':'open','limit':10})
+                    invoices = inventory['_past_due_invoices']
+                    rows = invoices.get('data') if isinstance(invoices, Mapping) else None
+                    if previous_invoice and isinstance(rows, list) and not any(
+                            isinstance(i, Mapping) and i.get('id') == previous_invoice for i in rows):
+                        inventory['_previous_past_due_invoice'] = await client.invoices.retrieve_async(previous_invoice)
+                return inventory
             return await client.customers.create_async(params, options={
                 'idempotency_key': 'billing-customer:' + params['metadata']['account_id']})
     finally:
         await transport.close_async()
 
 
-def subscriptions(customer, live):
+def subscriptions(customer, live, previous_invoice=None):
     if expected_live_mode(STRIPE_SECRET_KEY) != live:
         raise ValueError('billing_mode_mismatch')
-    return asyncio.run(_request('list', {'customer': customer, 'status': 'all', 'limit': 10}))
+    return asyncio.run(_request('list', {'customer': customer, 'status': 'all', 'limit': 10}, previous_invoice))
 
 
 def create_customer(email, account_id, account_name):
@@ -67,14 +79,14 @@ def choose_snapshot(inventory, e, current_subscription):
         return None, 'provider_metadata_mismatch'
     # Inject only the already database-validated account binding; metadata alone never binds.
     obj = dict(selected); obj['metadata'] = {'account_id': e['account_id']}
-    terminal = obj.get('status') in ('canceled', 'incomplete_expired')
+    terminal = obj.get('status') == 'canceled'
     result = normalize_verified_event(dict(id=e['event_id'], created=e['created'],
         type='customer.subscription.deleted' if terminal else 'customer.subscription.updated',
         livemode=e['livemode'], data={'object': obj}), expected_live=e['livemode'])
     if result['reason']:
-        return None, result['reason']
+        return (result if result['subscription_id'] else None), result['reason']
     cancel = obj.get('cancel_at_period_end', False)
     if type(cancel) is not bool or (cancel and not result['period_end']):
-        return None, 'period_shape_unsupported'
+        return result, 'period_shape_unsupported'
     result['cancel_at_period_end'] = cancel
     return result, None

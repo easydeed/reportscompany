@@ -1,0 +1,44 @@
+[
+  {
+    "name": "Paused subscription keeps paid access",
+    "file": "db/migrations/0072_payment_status_entitlements.sql",
+    "old": "('incomplete','unpaid','paused','incomplete_expired')",
+    "new": "('incomplete','unpaid','incomplete_expired')",
+    "test": "apps/api/tests/test_billing_payment_entitlements.py::test_authoritative_status_matrix"
+  },
+  {
+    "name": "Grace survives its exact seventh-day boundary",
+    "file": "db/migrations/0072_payment_status_entitlements.sql",
+    "old": "interval '168 hours' <= now()",
+    "new": "interval '168 hours' < now()",
+    "test": "apps/api/tests/test_billing_payment_entitlements.py::test_seven_day_boundary_uses_database_time"
+  },
+  {
+    "name": "A later replay extends existing grace",
+    "file": "apps/api/src/api/services/billing_entitlements.py",
+    "old": "LEAST(billing_past_due_since,to_timestamp(%s))",
+    "new": "GREATEST(billing_past_due_since,to_timestamp(%s))",
+    "test": "apps/api/tests/test_billing_payment_entitlements.py::test_replay_and_later_invoice_cannot_extend_grace"
+  },
+  {
+    "name": "Newest invoice restarts the delinquency clock",
+    "file": "apps/api/src/api/services/billing_entitlements.py",
+    "old": "since, ident = min(anchors)",
+    "new": "since, ident = max(anchors)",
+    "test": "apps/api/tests/test_billing_payment_entitlements.py::test_oldest_open_invoice_and_clover_parent"
+  },
+  {
+    "name": "Other customer's invoice supplies grace evidence",
+    "file": "apps/api/src/api/services/billing_entitlements.py",
+    "old": "invoice.get('customer') != customer",
+    "new": "False",
+    "test": "apps/api/tests/test_billing_payment_entitlements.py::test_invoice_binding_must_match"
+  },
+  {
+    "name": "Authoritative recovery leaves the old grace episode",
+    "file": "apps/api/src/api/services/billing_entitlements.py",
+    "old": "elif status in ('active','trialing','canceled'):",
+    "new": "elif status == 'canceled':",
+    "test": "apps/api/tests/test_billing_payment_entitlements.py::test_verified_paid_anchor_allows_new_episode_and_active_clears"
+  }
+]

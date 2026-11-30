@@ -46,6 +46,7 @@ def database(monkeypatch):
         conn.execute("INSERT INTO accounts (id,plan_slug) VALUES (%s,'free')", (ACCOUNT,))
         conn.execute((ROOT / 'db/migrations/0070_billing_webhook_events.sql').read_text())
         conn.execute((ROOT / 'db/migrations/0071_effective_account_plan.sql').read_text())
+        conn.execute((ROOT / 'db/migrations/0072_payment_status_entitlements.sql').read_text())
     from api.services import billing_reconcile as reconcile
     local = threading.local()
     real_apply = billing._apply
