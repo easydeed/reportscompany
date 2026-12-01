@@ -158,7 +158,7 @@ This follows the scheduled-delivery pattern LR-023 already uses (`scheduled_runs
 
 - **Only known unsent outcomes are retried.** Neither a `pending` row left by a crash after the claim (it is `claimed`, then `unknown`) nor an uncertain result is ever sent again by the monitor.
 - **Channels stay independent.** Each channel's row has its own claim. An `accepted` email is never touched by an SMS retry, and the reverse.
-- **Uncertainty never silences the incident.** The next scheduled event (`renotify:<n>` every 6 h, or `resolved`) is a new row with its own claim, so the operator still hears about a still-open incident.
+- **Uncertainty never silences the incident.** The next scheduled event (`renotify:<n>`, every 6 h in the first day and daily after, or `resolved`) is a new row with its own claim, so the operator still hears about a still-open incident.
 - **Reconciliation:** `unknown` rows are listed on the admin ops view and in the next email digest, as "an alert may not have been delivered". The operator records `resolution` (`received` or `not_received`) with evidence, the same way `scripts/ops/held_sends.py` resolves held customer sends. `not_received` on a channel lets the operator re-send that one event by hand. The monitor does not.
 - **Provider acceptance is not receipt.** `accepted` proves only that SendGrid or Twilio took the message. Closure evidence (section 7) is the operator's **actual receipt**, recorded against the row's `provider_message_id`.
 - **The destination is never logged.** Today `sms/send.py` logs `to_number` on every send. Operator alerts go through a wrapper that classifies the Twilio outcome identically but logs only the row ID and the outcome class, so the operator's number never appears in logs. A test asserts this.
@@ -172,7 +172,7 @@ This follows the scheduled-delivery pattern LR-023 already uses (`scheduled_runs
 - **Retention:** member rows are deleted with their incident, 90 days after it resolves.
 - **Rules:**
   - **Open:** email and SMS, subject to the per-key "SMS?" column.
-  - **Still failing:** re-notify every **6 h**.
+  - **Still failing:** re-notify every **6 h** for the first **24 h** (email, and SMS per the key's column). From 24 h, **one email a day and no texts** (Jerry, 2026-11-30, option B, after the 120 h report's 267-hour `report_stuck` incident). New members and the recovery still notify as before.
   - **Recovered:** one `resolved` event.
   - **Flapping:** re-trips within 30 min re-open with email only.
   - **Global cap:** **10 SMS per hour**; past it, one "N more alerts; see email".

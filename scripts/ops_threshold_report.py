@@ -90,7 +90,8 @@ def message_load(rows, now) -> dict:
 
     Per incident: one `open` (email; SMS too for an SMS key unless it re-opened
     within the flap window), one `update` email per later run that added members,
-    one `renotify` (email + SMS) per 6 h open, and one `resolved` (email + SMS).
+    renotifies at ops_notify's marks (email + SMS every 6 h in the first day, then a
+    daily email only), and one `resolved` (email + SMS).
     """
     flap = timedelta(minutes=ops_monitor.FLAP_WINDOW_MIN)
     by_key: dict = {}
@@ -103,15 +104,17 @@ def message_load(rows, now) -> dict:
         flapping = prev is not None and r["opened"] - prev <= flap
         k["flapped_opens"] += int(flapping)
         end = r["resolved"] or now
-        renotifies = int((end - r["opened"]).total_seconds() // (ops_notify.RENOTIFY_HOURS * 3600))
+        last = int((end - r["opened"]).total_seconds() // (ops_notify.RENOTIFY_HOURS * 3600))
+        marks = sorted({ops_notify.renotify_mark(n) for n in range(1, last + 1)})
+        renotifies = len(marks)
         updates = max(r["batches"] - 1, 0)
         k["emails"] += 1 + updates + renotifies + (1 if r["resolved"] else 0)
         incident_texts = []
         if sms:
             if not flapping:
                 incident_texts.append(r["opened"])
-            incident_texts += [r["opened"] + timedelta(hours=ops_notify.RENOTIFY_HOURS * (n + 1))
-                               for n in range(renotifies)]
+            incident_texts += [r["opened"] + timedelta(hours=ops_notify.RENOTIFY_HOURS * n)
+                               for n in marks if ops_notify.renotify_texts(f"renotify:{n}")]
             if r["resolved"]:
                 incident_texts.append(r["resolved"])
         k["texts"] += len(incident_texts)
@@ -221,7 +224,8 @@ def report(conn, hours: float, step_min: int) -> str:
               f"(the sender's cap is {ops_notify.SMS_CAP_PER_HOUR} in any rolling hour; texts it would have "
               f"held back: {load['texts_held_by_cap']}, each replaced by one cap notice per clock hour).",
               "- Emails/texts are an estimate from the recorded incidents: open, member updates, a "
-              f"renotify every {ops_notify.RENOTIFY_HOURS} h, and the recovery.",
+              f"renotify every {ops_notify.RENOTIFY_HOURS} h for the first {ops_notify.DAILY_AFTER_HOURS} h "
+              "(texted), then a daily email, and the recovery.",
               "",
               f"## B. Estimated headroom on the count/share thresholds (replayed every {step_min} min)",
               "",
