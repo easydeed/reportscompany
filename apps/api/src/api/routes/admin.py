@@ -3652,7 +3652,7 @@ def get_sms_credits(_admin: dict = Depends(get_admin_user)):
                 COALESCE(p.sms_credits_per_month, 0) as sms_credits_per_month,
                 COALESCE(p.lead_capture_enabled, false) as lead_capture_enabled
             FROM accounts a
-            LEFT JOIN plans p ON effective_account_plan(a.plan_slug,a.plan_downgrade_at,a.plan_downgrade_to) = p.plan_slug
+            LEFT JOIN plans p ON effective_account_plan(a) = p.plan_slug
             WHERE a.sms_credits > 0 OR p.lead_capture_enabled = true
             ORDER BY a.sms_credits DESC
         """)

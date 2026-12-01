@@ -68,6 +68,15 @@ describe("the wizard's limit-reached panel", () => {
 })
 
 describe("the billing page", () => {
+  it("keeps the portal available after payment status reduces access to Free", () => {
+    planUsage.current = usage({ plan_slug: "free", has_stripe_customer: true,
+      billing_status: "past_due", in_past_due_grace: false, checkout_available: true })
+    render(<BillingPage />)
+    expect(screen.getByText("Past due · Free access")).toBeTruthy()
+    expect(screen.getByRole("button", { name: /manage subscription/i })).toBeTruthy()
+    expect(screen.getByRole("status").textContent).toContain("Free limits apply until payment is resolved")
+  })
+
   it("shows a sponsored account no plan buttons and says why", () => {
     planUsage.current = usage({ sponsor_account_id: "s", checkout_available: false })
     render(<BillingPage />)

@@ -137,7 +137,8 @@ def test_admin_billing_gate_and_shared_clock_projection(database):
         effective_account_plan('pro',NULL,'free')""") == [('pro','free','free','pro')]
 
 
-def test_api_and_worker_share_read_only_deadline_and_overrides(database,monkeypatch):
+@pytest.mark.parametrize('scenario', ['period_end', 'past_due_grace'])
+def test_api_and_worker_share_read_only_deadline_and_overrides(database,monkeypatch,scenario):
     from api.services.usage import resolve_plan_for_account
     from worker import limit_checker
     import psycopg
@@ -168,6 +169,9 @@ def test_api_and_worker_share_read_only_deadline_and_overrides(database,monkeypa
     with real_connect(URL) as c:
         c.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema)))
         c.execute("UPDATE accounts SET plan_downgrade_at=now()+interval '1 hour'")
+        if scenario == 'past_due_grace':
+            c.execute("""UPDATE accounts SET plan_downgrade_at=NULL,plan_downgrade_to=NULL,
+                billing_status='past_due',billing_past_due_since=now()-interval '167 hours'""")
     with local() as c:
         before=resolve_plan_for_account(c.cursor(),ACCOUNT)
     assert before['plan_slug']==limit_checker.check_usage_limit(ACCOUNT)['plan_slug']=='pro'
@@ -176,6 +180,8 @@ def test_api_and_worker_share_read_only_deadline_and_overrides(database,monkeypa
     with real_connect(URL) as c:
         c.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema)))
         c.execute("UPDATE accounts SET plan_downgrade_at=now()-interval '1 second'")
+        if scenario == 'past_due_grace':
+            c.execute("UPDATE accounts SET plan_downgrade_at=NULL,billing_past_due_since=now()-interval '168 hours'")
     assert limit_checker.check_usage_limit(ACCOUNT,'property_reports')['limit']==1
     for override,expected in [(None,3),(0,0),(99999,99999)]:
         # Updates deliberately use saved raw local connect, not the read-only worker connection.
@@ -189,7 +195,7 @@ def test_api_and_worker_share_read_only_deadline_and_overrides(database,monkeypa
         assert api['market_reports_limit']==worker['limit']==expected
     with real_connect(URL) as c:
         c.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema)))
-        assert c.execute('SELECT plan_slug,plan_downgrade_to FROM accounts').fetchone()==('pro','free')
+        assert c.execute('SELECT plan_slug,plan_downgrade_to FROM accounts').fetchone()==('pro','free' if scenario == 'period_end' else None)
 
 
 def test_processing_budget_rolls_back_and_releases_account_lock(database,monkeypatch):

@@ -18,6 +18,7 @@ import { useToast } from "@/components/ui/use-toast"
 import { useRouter, useSearchParams } from "next/navigation"
 import { cn } from "@/lib/utils"
 import { checkoutOffered } from "@/lib/checkout"
+import { billingStatusLabel } from "@/lib/billing-status"
 
 type BillingData = PlanUsage & {
   account: {
@@ -26,6 +27,9 @@ type BillingData = PlanUsage & {
     account_type: string
     plan_slug: string
     billing_status?: string | null
+    has_stripe_customer?: boolean
+    past_due_grace_until?: string | null
+    in_past_due_grace?: boolean
     checkout_available?: boolean
   }
   stripe_billing?: {
@@ -215,7 +219,7 @@ export default function BillingPage() {
 
   const currentPlanSlug = billingData?.account?.plan_slug || "free"
   const accountType = billingData?.account?.account_type || "REGULAR"
-  const showStripeActions = accountType === "REGULAR" && currentPlanSlug !== "free"
+  const showStripeActions = accountType === "REGULAR" && (billingData?.account?.has_stripe_customer ?? currentPlanSlug !== "free")
   const offerCheckout = checkoutOffered(billingData)
 
   return (
@@ -243,8 +247,8 @@ export default function BillingPage() {
                     <h4 className="text-xl font-bold text-foreground">
                       {billingData?.plan?.plan_name || currentPlanSlug}
                     </h4>
-                    {currentPlanSlug !== "free" && (
-                      <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">Active</Badge>
+                    {(currentPlanSlug !== "free" || billingData?.account?.has_stripe_customer) && (
+                      <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">{billingStatusLabel(billingData?.account)}</Badge>
                     )}
                   </div>
                   {billingData?.stripe_billing && (
@@ -254,6 +258,14 @@ export default function BillingPage() {
                   )}
                 </div>
               </div>
+
+              {billingData?.account?.billing_status === "past_due" && (
+                <p className="text-sm text-muted-foreground mb-4" role="status">
+                  {billingData.account.in_past_due_grace && billingData.account.past_due_grace_until
+                    ? `Paid access continues through ${new Date(billingData.account.past_due_grace_until).toLocaleString()}. Free limits apply afterward.`
+                    : "Free limits apply until payment is resolved."}
+                </p>
+              )}
 
               {/* Plan features */}
               <div className="space-y-1.5 mb-4">
@@ -271,7 +283,7 @@ export default function BillingPage() {
                 </p>
               )}
 
-              {billingData?.stripe_billing && (
+              {showStripeActions && (
                 <Button onClick={openBillingPortal} variant="outline" size="sm" className="w-full mt-3" disabled={billingLoading}>
                   <CreditCard className="w-4 h-4 mr-1.5" />
                   Manage Subscription

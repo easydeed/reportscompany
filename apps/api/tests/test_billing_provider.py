@@ -101,3 +101,31 @@ def test_customer_create_uses_stable_account_key_and_closes_transport(monkeypatc
     assert provider.create_customer('fixture@example.com','account-fixture','Fixture')=='cus_fixture'
     assert calls['options']=={'idempotency_key':'billing-customer:account-fixture'}
     assert calls['closed']
+
+
+def test_invoice_evidence_reads_share_the_subscription_deadline(monkeypatch):
+    calls = []
+    class Transport:
+        def __init__(self, **kw): pass
+        async def close_async(self): calls.append('closed')
+    async def configure(transport): pass
+    async def listing(params):
+        calls.append('subscriptions')
+        return {'has_more': False, 'data': [{'id': 'sub_fixture', 'status': 'past_due'}]}
+    async def invoices(params):
+        calls.append(params)
+        return {'has_more': False, 'data': [{'id': 'in_new'}]}
+    async def retrieve(ident):
+        calls.append(ident)
+        try: await asyncio.sleep(10)
+        finally: calls.append('cancelled')
+    monkeypatch.setattr(provider, 'configure', configure)
+    monkeypatch.setattr(provider.stripe, 'HTTPXClient', Transport)
+    monkeypatch.setattr(provider.stripe, 'StripeClient', lambda *a, **k: SimpleNamespace(
+        subscriptions=SimpleNamespace(list_async=listing),
+        invoices=SimpleNamespace(list_async=invoices, retrieve_async=retrieve)))
+    monkeypatch.setattr(provider, 'STRIPE_SECRET_KEY', 'sk_test_offline')
+    monkeypatch.setattr(provider, 'PROVIDER_SECONDS', .05)
+    with pytest.raises(TimeoutError): provider.subscriptions('cus_fixture', False, 'in_old')
+    assert calls == ['subscriptions', {'customer': 'cus_fixture', 'subscription': 'sub_fixture',
+        'status': 'open', 'limit': 10}, 'in_old', 'cancelled', 'closed']
