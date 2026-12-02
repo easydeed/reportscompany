@@ -78,6 +78,10 @@ instructions assigning migration execution to Jerry or Cursor.
 1. Implement and test the change, obtain the other agent's PASS on the
    reviewed commit, and confirm the current Release gate is green.
 2. Codex runs the read-only production preflight and reports its results.
+   Whenever the migration or its paired code changes customer access,
+   limits, sends, or other entitlements, include a read-only customer-impact
+   count and explain what changes for those affected accounts. Run and
+   report this before approval and merge, never first after deployment.
 3. Codex makes one approval request naming the migration number, reviewed
    commit, expected changes, and stop conditions.
 4. Jerry replies **`apply migration NNNN`**, with `NNNN` replaced by the
@@ -95,6 +99,23 @@ approval or a command handoff to Jerry. Migration approval is specific to
 the named migration and reviewed commit; extra migrations, data repairs,
 bootstrap operations, price mappings, environment changes, and live payment
 tests require their own explicit authorization.
+
+**SQL line endings (December 2 amendment):** Apply migrations only from an
+LF checkout. The root `.gitattributes` rule `*.sql text eol=lf` makes SQL
+checkouts consistent across operating systems. Verify the migration files
+have LF working-tree bytes before the status/apply steps and include that
+verification in the receipt. Existing CRLF working copies must be refreshed
+in a clean checkout before applying; setting the rule alone does not change
+files already on disk.
+
+**Historical checksum exception:** 0072 was applied from a CRLF checkout;
+its recorded SHA-256 is
+`0cfb814e291bcfefef24cac024a951c4bfebdce4c0a6f56f08e5577992b46556`.
+An LF checkout therefore reports a changed-file warning for that already
+applied migration. Preserve the original checksum and tracking row; do not
+rewrite either or rerun 0072 to silence the warning. Document this alongside
+the existing 0012 warning. This does not establish the cause of 0012's
+separate historical mismatch.
 
 ## Shared files and coordination
 
