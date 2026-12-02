@@ -68,6 +68,34 @@ scheduled-send and copy work has already merged. No broader backlog is reopened.
 
 Dependencies still apply: Claude can start LR-019 after the amended plan merges, in parallel with Codex's LR-001. LR-023 waits for LR-031. LR-027 waits for Codex's webhook signal and the delivery/dispatch state. LR-026 waits for the functional tickets in both lanes. A lane may choose another dependency-ready ticket while reporting the specific blocker.
 
+## Production migration process (Jerry, December 1, 2026)
+
+**Codex is the migration runner.** Codex runs read-only production checks
+itself and reports the results. Cursor no longer applies migrations unless
+Jerry directly instructs Cursor to do so. This process supersedes older
+instructions assigning migration execution to Jerry or Cursor.
+
+1. Implement and test the change, obtain the other agent's PASS on the
+   reviewed commit, and confirm the current Release gate is green.
+2. Codex runs the read-only production preflight and reports its results.
+3. Codex makes one approval request naming the migration number, reviewed
+   commit, expected changes, and stop conditions.
+4. Jerry replies **`apply migration NNNN`**, with `NNNN` replaced by the
+   actual migration number. Execution authorization requires that exact
+   phrase naming the number. Codex then applies the approved migration,
+   verifies the results, merges under the normal review/gate rules, and
+   checks deployment. Record the checkout, preflight, apply output,
+   verification, and deployment evidence with the PR.
+5. Anything outside the approved scope, any failed check, or any triggered
+   stop condition: **stop and report**. A scope change requires a new scoped
+   approval.
+
+Read-only production checks are handled by Codex without a migration-write
+approval or a command handoff to Jerry. Migration approval is specific to
+the named migration and reviewed commit; extra migrations, data repairs,
+bootstrap operations, price mappings, environment changes, and live payment
+tests require their own explicit authorization.
+
 ## Shared files and coordination
 
 - **Review attribution (Jerry, November 19):** Every agent starts every review
@@ -77,7 +105,7 @@ Dependencies still apply: Claude can start LR-019 after the amended plan merges,
   account, a footer or a second-hand claim is not proof of independent review;
   link the other agent's actual review when carrying a PASS forward.
 - **Defect board:** Codex alone edits `docs/DEFECT_LIST.md` status tokens, count/severity tables, total, and new D-number allocation. Claude may add evidence prose without changing status. Claude lists “status changes requested” in each PR; Codex applies verified changes in its next board update. Use `scripts/derive.py`'s imported canonical parser; do not maintain another parser or hand-count.
-- **Migrations and guards:** At most one open migration PR across both lanes. Claim the number in its PR title before editing. The same PR moves both API and worker `REQUIRED_MIGRATION`. Coordinate additive rollout, deploy retention, and verification before merge.
+- **Migrations and guards:** At most one open migration PR across both lanes. Claim the number in its PR title before editing. The same PR moves both API and worker `REQUIRED_MIGRATION`. Codex executes the production migration process above, including read-only preflight, Jerry's exact numbered approval, apply, verification, merge, and deployment checks. Coordinate additive rollout and deploy retention before merge.
 - **Property route:** `apps/api/src/api/routes/property.py` is shared by Claude LR-018 normalization and Codex LR-015's evaluator call. Claude's LR-018 goes first; Codex waits for its merge and branches again from main before modifying that route.
 - **Workflow files:** Codex owns LR-002/LR-031 changes; Claude LR-026 takes them only after those PRs merge. The always-running required gate must be preserved.
 - **Worker/state modules:** Claude owns report and delivery changes. Codex billing/limit changes touching `limit_checker.py` coordinate with Claude before any change to common task imports, quota checks, or state helpers. Name overlapping files in each PR before editing; a ticket label alone is not isolation.
