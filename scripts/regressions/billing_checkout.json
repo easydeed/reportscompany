@@ -1,0 +1,65 @@
+[
+  {
+    "name": "Customer retry changes its key",
+    "file": "apps/api/src/api/services/billing_purchase.py",
+    "old": "key=f\"checkout:{attempt['id']}:customer\"",
+    "new": "key=f\"checkout:{time.time()}:customer\"",
+    "test": "apps/api/tests/test_billing_purchase.py::test_lost_accepted_response_reuses_frozen_operation"
+  },
+  {
+    "name": "Session retry changes its key",
+    "file": "apps/api/src/api/services/billing_purchase.py",
+    "old": "key=f\"checkout:{attempt['id']}:session\"",
+    "new": "key=f\"checkout:{time.time()}:session\"",
+    "test": "apps/api/tests/test_billing_purchase.py::test_lost_accepted_response_reuses_frozen_operation"
+  },
+  {
+    "name": "Unknown expired key is renewed",
+    "file": "apps/api/src/api/services/billing_purchase.py",
+    "old": "if attempt['age'] >= store.KEY_SECONDS:\n            store.review(account_id, attempt['id'], 'session_result_unknown_expired_key', budget)",
+    "new": "if False:\n            store.review(account_id, attempt['id'], 'session_result_unknown_expired_key', budget)",
+    "test": "apps/api/tests/test_billing_purchase.py::test_unknown_session_after_key_window_holds_for_review"
+  },
+  {
+    "name": "Different plan reuses wrong session",
+    "file": "apps/api/src/api/services/billing_purchase.py",
+    "old": "if price == catalog[slug] and attempt['stage'] != 'expire_pending':",
+    "new": "if True:",
+    "test": "apps/api/tests/test_billing_purchase.py::test_different_plan_expires_confirmed_session_before_replacement"
+  },
+  {
+    "name": "Known session conceals another legacy checkout",
+    "file": "apps/api/src/api/services/billing_purchase.py",
+    "old": "if len(rows) > 1 or (known and rows and rows[0].get('id') != known):",
+    "new": "if False:",
+    "test": "apps/api/tests/test_billing_purchase_recovery.py::test_multiple_legacy_sessions_require_review"
+  },
+  {
+    "name": "Same-period downgrade activates early",
+    "file": "apps/api/src/api/services/billing_periods.py",
+    "old": "if start > old[3]:",
+    "new": "if start >= old[3]:",
+    "test": "apps/api/tests/test_billing_purchase_periods.py::test_midperiod_lower_price_preserves_higher_period_before_comparison"
+  },
+  {
+    "name": "Known session id is not persisted before retrieval",
+    "file": "apps/api/src/api/services/billing_purchase.py",
+    "old": "if fresh['stage'] == 'session_pending':",
+    "new": "if False:",
+    "test": "apps/api/tests/test_billing_purchase_recovery.py::test_known_session_identity_survives_failed_retrieval"
+  },
+  {
+    "name": "Legacy price aliases are not resolved",
+    "file": "apps/api/src/api/services/plan_lookup.py",
+    "old": "a.price_id=%s AND a.livemode=%s",
+    "new": "a.price_id=%s AND a.livemode=%s AND false",
+    "test": "apps/api/tests/test_billing_purchase_periods.py::test_legacy_alias_keeps_paying_subscriber_after_catalog_switch"
+  },
+  {
+    "name": "Old terminal subscription completes an unrelated open purchase",
+    "file": "apps/api/src/api/services/billing_periods.py",
+    "old": "AND (subscription_id=%s OR (subscription_id IS NULL AND NOT %s))",
+    "new": "AND (subscription_id=%s OR (subscription_id IS NULL AND (%s OR true)))",
+    "test": "apps/api/tests/test_billing_purchase_recovery.py::test_old_cancelled_subscription_does_not_complete_open_purchase"
+  }
+]

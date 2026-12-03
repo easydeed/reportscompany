@@ -1,31 +1,31 @@
 [
  {
-  "name": "S1 the checkout route stops consulting the rule (a sponsored agent reaches Stripe)",
-  "file": "apps/api/src/api/routes/billing.py",
-  "old": "        if not checkout_available(acc_type, sponsor_id):\n",
-  "new": "        if False:\n",
-  "test": "apps/api/tests/test_sponsored_checkout_paused.py::test_a_sponsored_agent_is_refused_before_any_stripe_call apps/api/tests/test_sponsored_checkout_paused.py::test_retrying_stays_refused"
+  "name": "S1 checkout stops consulting the sponsored-account rule",
+  "file": "apps/api/src/api/services/billing_purchase_store.py",
+  "old": "    if not checkout_available(account['account_type'], account['sponsor_account_id']):",
+  "new": "    if False:",
+  "test": "apps/api/tests/test_billing_purchase.py::test_sponsored_gate_runs_before_provider"
  },
  {
   "name": "S2 the rule forgets sponsorship",
   "file": "apps/api/src/api/config/billing.py",
-  "old": "    if sponsor_account_id and not SPONSORED_SELF_CHECKOUT:\n        return False\n",
-  "new": "",
-  "test": "apps/api/tests/test_sponsored_checkout_paused.py::test_a_sponsored_agent_is_refused_before_any_stripe_call apps/api/tests/test_sponsored_checkout_paused.py::test_plan_usage_reports_the_same_rule"
+  "old": "    return account_type == 'REGULAR' and (not sponsor_account_id or SPONSORED_SELF_CHECKOUT)",
+  "new": "    return account_type == 'REGULAR'",
+  "test": "apps/api/tests/test_billing_purchase.py::test_sponsored_gate_runs_before_provider apps/api/tests/test_sponsored_checkout_paused.py::test_the_rule"
  },
  {
   "name": "S3 the pilot gate is left open",
   "file": "apps/api/src/api/config/billing.py",
   "old": "SPONSORED_SELF_CHECKOUT = False\n",
   "new": "SPONSORED_SELF_CHECKOUT = True\n",
-  "test": "apps/api/tests/test_sponsored_checkout_paused.py::test_a_sponsored_agent_is_refused_before_any_stripe_call"
+  "test": "apps/api/tests/test_billing_purchase.py::test_sponsored_gate_runs_before_provider"
  },
  {
   "name": "S4 the rule refuses everyone (paying agents lose checkout)",
   "file": "apps/api/src/api/config/billing.py",
-  "old": "    if sponsor_account_id and not SPONSORED_SELF_CHECKOUT:\n        return False\n    return True\n",
-  "new": "    return False\n",
-  "test": "apps/api/tests/test_sponsored_checkout_paused.py::test_an_unsponsored_agent_still_reaches_checkout apps/api/tests/test_sponsored_checkout_paused.py::test_the_rule"
+  "old": "    return account_type == 'REGULAR' and (not sponsor_account_id or SPONSORED_SELF_CHECKOUT)",
+  "new": "    return False",
+  "test": "apps/api/tests/test_billing_purchase.py::test_checkout_retry_reuses_one_customer_and_session apps/api/tests/test_sponsored_checkout_paused.py::test_the_rule"
  },
  {
   "name": "S5 plan-usage tells the app checkout is open for everyone",

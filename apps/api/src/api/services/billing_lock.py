@@ -42,4 +42,8 @@ def require_unbound(cur, account_id):
     row = cur.fetchone()
     if row and any(row):
         raise HTTPException(status_code=409, detail='Stripe-bound plans must be changed through billing')
+    cur.execute("""SELECT 1 FROM billing_checkout_attempts WHERE account_id=%s::uuid
+        AND stage NOT IN ('complete','expired') LIMIT 1""", (str(account_id),))
+    if cur.fetchone():
+        raise HTTPException(status_code=409, detail='Resolve the pending billing purchase before changing plans')
     return budget

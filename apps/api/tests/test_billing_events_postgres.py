@@ -39,7 +39,7 @@ def database(monkeypatch):
             stripe_customer_id text DEFAULT 'cus_fixture',
             stripe_subscription_id text,billing_status text,plan_downgrade_at timestamptz,
             plan_downgrade_to text)''')
-        conn.execute('CREATE TABLE plans (plan_slug text,stripe_price_id text,is_active boolean,market_reports_limit int DEFAULT 10,schedules_limit int DEFAULT 2,property_reports_per_month int DEFAULT 2)')
+        conn.execute('CREATE TABLE plans (plan_slug text PRIMARY KEY,stripe_price_id text,is_active boolean,market_reports_limit int DEFAULT 10,schedules_limit int DEFAULT 2,property_reports_per_month int DEFAULT 2)')
         conn.execute("INSERT INTO plans (plan_slug,stripe_price_id,is_active) VALUES ('starter','price_starter',true),('pro','price_pro',true)")
         conn.execute("UPDATE plans SET market_reports_limit=20 WHERE plan_slug='starter'")
         conn.execute("INSERT INTO plans(plan_slug,is_active,market_reports_limit,schedules_limit,property_reports_per_month) VALUES ('free',true,3,1,1)")
@@ -47,16 +47,19 @@ def database(monkeypatch):
         conn.execute((ROOT / 'db/migrations/0070_billing_webhook_events.sql').read_text())
         conn.execute((ROOT / 'db/migrations/0071_effective_account_plan.sql').read_text())
         conn.execute((ROOT / 'db/migrations/0072_payment_status_entitlements.sql').read_text())
+        conn.execute((ROOT / 'db/migrations/0073_single_subscription_checkout.sql').read_text())
     from api.services import billing_reconcile as reconcile
     local = threading.local()
     real_apply = billing._apply
     def apply(cur, e):
         local.event = e
         return real_apply(cur, e)
+    period_start = int(time.time())-3600
     def snapshot(customer, live):
         e = local.event
         return {'has_more': False, 'data': [{'id':e['subscription_id'], 'customer':customer,
-            'livemode':live, 'status':e['status'], 'current_period_end':e['period_end'],
+            'livemode':live, 'status':e['status'], 'current_period_end':e['period_end'] if e['status']=='canceled' else (e['period_end'] or int(time.time())+3600),
+            'current_period_start':period_start,
             'items':{'data':[{'price':{'id':e['price_id']}}]}}]}
     monkeypatch.setattr(billing, '_apply', apply)
     monkeypatch.setattr(reconcile, 'subscriptions', snapshot)
@@ -103,7 +106,7 @@ def test_quarantined_event_does_not_advance_cursor_and_replay_uses_guard(databas
     billing.store_receipt(envelope('evt_good', 200, 'price_starter'))
     billing.process_receipt('evt_good', False)
     # Dashboard resend stays terminal even after configuration is repaired.
-    query(database, "INSERT INTO plans (plan_slug,stripe_price_id,is_active) VALUES ('pro','price_unknown',true) RETURNING plan_slug")
+    query(database, "UPDATE plans SET stripe_price_id='price_unknown' WHERE plan_slug='pro' RETURNING plan_slug")
     assert billing.process_receipt('evt_bad', False)['state'] == 'quarantined'
     assert billing.process_receipt('evt_bad', False, replay_reason='price mapping corrected')['state'] == 'processed'
     billing.store_receipt(envelope('evt_held_old', 100, reason='period_shape_unsupported'))

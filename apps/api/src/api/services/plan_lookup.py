@@ -38,7 +38,7 @@ def get_plan_by_slug(cur, plan_slug: str) -> Optional[dict]:
     return fetchone_dict(cur)
 
 
-def get_plan_slug_for_stripe_price(cur, price_id: str) -> Optional[str]:
+def get_plan_slug_for_stripe_price(cur, price_id: str, *, live=None) -> Optional[str]:
     """
     Map Stripe Price ID back to plan_slug.
     
@@ -52,11 +52,14 @@ def get_plan_slug_for_stripe_price(cur, price_id: str) -> Optional[str]:
         plan_slug or None if price_id not found in any active plan
     """
     cur.execute("""
-        SELECT plan_slug
-        FROM plans
-        WHERE stripe_price_id = %s AND is_active = true
-    """, (price_id,))
+        SELECT DISTINCT plan_slug FROM (
+          SELECT plan_slug FROM plans WHERE stripe_price_id = %s AND is_active = true
+          UNION ALL
+          SELECT p.plan_slug FROM billing_price_aliases a JOIN plans p USING (plan_slug)
+          WHERE a.price_id=%s AND a.livemode=%s AND p.is_active=true
+        ) matches
+    """, (price_id, price_id, live))
     
-    row = cur.fetchone()
-    return row[0] if row else None
+    rows = cur.fetchall()
+    return rows[0][0] if len(rows) == 1 else None
 

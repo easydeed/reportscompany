@@ -1,0 +1,50 @@
+[
+  {
+    "state": "new-purchase",
+    "width": 390,
+    "file": "new-purchase-390.png",
+    "fixtureOnly": true,
+    "errors": [],
+    "overflow": false
+  },
+  {
+    "state": "subscriber",
+    "width": 390,
+    "file": "subscriber-390.png",
+    "fixtureOnly": true,
+    "errors": [],
+    "overflow": false
+  },
+  {
+    "state": "past-due",
+    "width": 390,
+    "file": "past-due-390.png",
+    "fixtureOnly": true,
+    "errors": [],
+    "overflow": false
+  },
+  {
+    "state": "new-purchase",
+    "width": 1440,
+    "file": "new-purchase-1440.png",
+    "fixtureOnly": true,
+    "errors": [],
+    "overflow": false
+  },
+  {
+    "state": "subscriber",
+    "width": 1440,
+    "file": "subscriber-1440.png",
+    "fixtureOnly": true,
+    "errors": [],
+    "overflow": false
+  },
+  {
+    "state": "past-due",
+    "width": 1440,
+    "file": "past-due-1440.png",
+    "fixtureOnly": true,
+    "errors": [],
+    "overflow": false
+  }
+]

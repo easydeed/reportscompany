@@ -1,7 +1,7 @@
 """LR-012 bounded authoritative reads. Only called in a worker thread or CLI."""
 import asyncio
 from collections.abc import Mapping
-import time
+from contextlib import asynccontextmanager
 import httpx
 import stripe
 from ..config.billing import STRIPE_SECRET_KEY
@@ -11,33 +11,39 @@ from .billing_network import configure
 PROVIDER_SECONDS = 6
 
 
-async def _request(operation, params, previous_invoice=None):
-    started = time.monotonic()
+@asynccontextmanager
+async def bounded_client(seconds=PROVIDER_SECONDS):
+    """Shared transport for all billing operations, including checkout/portal."""
     transport = stripe.HTTPXClient(timeout=httpx.Timeout(2, connect=2, read=2, write=2, pool=1),
                                   allow_sync_methods=False)
     try:
-        async with asyncio.timeout(max(0, PROVIDER_SECONDS - (time.monotonic()-started))):
+        async with asyncio.timeout(max(0, seconds)):
             await configure(transport)
             client = stripe.StripeClient(STRIPE_SECRET_KEY, stripe_version='2025-10-29.clover',
                                          max_network_retries=0, http_client=transport)
-            if operation == 'list':
-                inventory = await client.subscriptions.list_async(params)
-                rows = inventory.get('data') if isinstance(inventory, Mapping) else None
-                pending = [s for s in rows if isinstance(s, Mapping) and s.get('status') == 'past_due'] if isinstance(rows, list) else []
-                if len(pending) == 1 and inventory.get('has_more') is False:
-                    inventory['_past_due_invoices'] = await client.invoices.list_async({
-                        'customer':params['customer'],'subscription':pending[0]['id'],
-                        'status':'open','limit':10})
-                    invoices = inventory['_past_due_invoices']
-                    rows = invoices.get('data') if isinstance(invoices, Mapping) else None
-                    if previous_invoice and isinstance(rows, list) and not any(
-                            isinstance(i, Mapping) and i.get('id') == previous_invoice for i in rows):
-                        inventory['_previous_past_due_invoice'] = await client.invoices.retrieve_async(previous_invoice)
-                return inventory
-            return await client.customers.create_async(params, options={
-                'idempotency_key': 'billing-customer:' + params['metadata']['account_id']})
+            yield client
     finally:
         await transport.close_async()
+
+
+async def _request(operation, params, previous_invoice=None):
+    async with bounded_client(PROVIDER_SECONDS) as client:
+        if operation == 'list':
+            inventory = await client.subscriptions.list_async(params)
+            rows = inventory.get('data') if isinstance(inventory, Mapping) else None
+            pending = [s for s in rows if isinstance(s, Mapping) and s.get('status') == 'past_due'] if isinstance(rows, list) else []
+            if len(pending) == 1 and inventory.get('has_more') is False:
+                inventory['_past_due_invoices'] = await client.invoices.list_async({
+                    'customer':params['customer'],'subscription':pending[0]['id'],
+                    'status':'open','limit':10})
+                invoices = inventory['_past_due_invoices']
+                rows = invoices.get('data') if isinstance(invoices, Mapping) else None
+                if previous_invoice and isinstance(rows, list) and not any(
+                        isinstance(i, Mapping) and i.get('id') == previous_invoice for i in rows):
+                    inventory['_previous_past_due_invoice'] = await client.invoices.retrieve_async(previous_invoice)
+            return inventory
+        return await client.customers.create_async(params, options={
+            'idempotency_key': 'billing-customer:' + params['metadata']['account_id']})
 
 
 def subscriptions(customer, live, previous_invoice=None):
