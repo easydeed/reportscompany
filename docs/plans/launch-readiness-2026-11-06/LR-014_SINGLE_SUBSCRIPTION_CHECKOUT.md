@@ -1,6 +1,6 @@
 # LR-014: single-subscription checkout
 
-Status: design for Claude Code review; runtime implementation follows design PASS.
+Status: design rev 2 for Claude Code review; runtime implementation follows design PASS.
 Base: main `e2209319` after #337. Migration 0073 is planned, not written or applied.
 One ticket/branch/PR; no production price mappings, environment changes or live payments.
 
@@ -40,10 +40,17 @@ Store no card information or arbitrary Stripe payload. Freeze only parameters
 needed to repeat the same request; never log email, URLs, raw errors or payloads.
 RLS and authenticated account-derived lookup protect the journal.
 
-Also retain validated subscription-period evidence for portal plan changes:
-customer/subscription binding, current price and period start/end. It must be
-durable before returning a plan-enabled portal link. It does not itself change
-the account's plan. Retain the reference needed to validate scheduled phases.
+On every successful subscription reconcile, retain authoritative item price,
+item current_period_start/current_period_end, mode and customer/subscription
+binding under the existing writer lock. Preserve the higher-price period used
+for any deferred change; an observation must not overwrite that decision basis
+before comparison. Portal creation is not the source of boundary evidence.
+Retain validated schedule references as cross-checks, not the sole evidence.
+
+Also add a price-alias mapping in 0073: unique provider mode/price ID to plan
+slug, with canonical/legacy resolution shared by reconciliation and checkout
+validation. No automatic production population or price-mapping changes.
+Legacy aliases cannot make retired prices selectable for new checkout.
 
 The migration is additive, with no production backfill or plan update. The code
 and both REQUIRED_MIGRATION guards move together. Final columns/indexes and
@@ -88,6 +95,12 @@ the customer-impact query are reviewed before the migration approval request.
 10. A checkout-success redirect grants no plan. Authoritative subscription
     reconciliation remains the only path to access. An expired session must be
     confirmed before its attempt releases the purchase slot.
+11. Successful authoritative reconciliation of the matching customer/subscription
+    completes its purchase attempt atomically with the binding. A validated
+    checkout.session.completed receipt may trigger reconciliation, but never
+    grants access alone. Retrieval of a completed session must resolve and
+    reconcile its subscription before terminalizing the attempt. This releases
+    the slot for safe re-subscription after a later cancellation.
 
 Every provider call, including portal/session create, retrieval and expiry,
 uses the existing bounded transport with zero automatic retries. Keep a bounded
@@ -104,17 +117,33 @@ and cancellation at period end. A dashboard/default configuration is not assumed
 safe. An unavailable/unsafe configuration cannot become a new Checkout purchase.
 Creating/modifying the live configuration remains Jerry's dashboard task.
 
-Persist the current provider period before issuing the portal URL. Reconcile
-validated schedule phases/current item period facts against that evidence:
+Select the configuration explicitly with STRIPE_PORTAL_CONFIGURATION_ID
+(a bpc_ ID). Validate its mode, active state and approved settings during
+billing readiness/startup validation. Missing or unsafe configuration disables
+portal operations without failing unrelated health checks or enabling checkout.
 
-- Before the scheduled boundary, retain the currently entitled plan.
-- At/after the boundary, apply the now-effective lower price once; do not defer
-  it to the following period's end. A missed pre-boundary callback must not
-  cause an extra month of the old tier.
-- Do not trust a client date, stored unpaid plan label or arbitrary schedule ID.
-  Validate customer, subscription, mode, price and phase references together.
-- Preserve LR-013 restrictions/grace and its approved cancellation rule.
-  Account/usage read paths still cannot materialize plan changes.
+On EVERY successful reconcile, record the authoritative item's price and period
+start/end (Clover stores periods per item). Compare against the last recorded
+period billed at the higher price before updating evidence:
+
+- A lower price with a later item period start is effective now: apply once.
+- A lower price within the same recorded period is deferred to that recorded
+  period end, not the end of a subsequently observed period.
+- A missed boundary callback, portal link issued before renewal, Stripe
+  dashboard change, or older portal session cannot add another month.
+- Missing/conflicting evidence is a reviewed reconciliation case; do not guess
+  a date or silently grant another paid period. The rollout inventory identifies
+  existing subscriptions needing an authoritative initial observation.
+- Validate customer, subscription, mode, item and price together. Schedule
+  phases are cross-checks. Preserve LR-013 restrictions/grace/cancellation and
+  the prohibition on materializing plans through account/usage read paths.
+
+An incomplete first payment must have a usable recovery destination. Prove in
+isolated Stripe test mode that this portal configuration can complete it. If
+not, use a validated latest-invoice hosted payment URL for that same bound
+subscription; otherwise explain the pending payment and wait for authoritative
+incomplete_expired before permitting a new purchase. Time elapsed alone does
+not prove expiration, and no second subscription is created for recovery.
 
 The billing UI retains portal access for payment recovery on Free. A subscriber
 is offered management/plan change rather than a second purchase. A response the
@@ -127,6 +156,9 @@ Database price mappings remain authoritative. Canonical price env names become
 `STRIPE_PRICE_GROWTH_MONTH` (starter) and `STRIPE_PRICE_GROWTH_PLUS_MONTH` (pro).
 Retire STRIPE_PRICE_TEAM_MONTH and STRIPE_PRICE_PRO_MONTH in code. The unused
 legacy reverse map/helpers have no runtime callers and can be removed.
+Audit routes/dev_stripe_prices.py and admin/system views as well as config and
+tests. Add a source-contract test proving no runtime reader retains either
+retired price env name; historical documentation is not a runtime reader.
 
 New purchase readiness requires valid canonical price configuration matching
 the database and provider mode; existing portal/payment recovery has separate
@@ -140,6 +172,7 @@ Planned values, NOT a claim about production DB/env values:
 |---|---|---|
 | STRIPE_PRICE_GROWTH_MONTH | starter / Growth $19 monthly | price_1UddpFBa27XowvTp6siwCZ3Q |
 | STRIPE_PRICE_GROWTH_PLUS_MONTH | pro / Growth Plus $29 monthly | price_1UddpaBa27XowvTpqu8acKJP |
+| STRIPE_PORTAL_CONFIGURATION_ID | management/recovery | Jerry's validated live bpc_ configuration ID |
 
 These are price_ IDs, not prod_ product IDs. Secret/webhook values stay private.
 Vercel receives no new Stripe variables. Document the exact old-to-new checklist
@@ -149,7 +182,19 @@ The checklist also verifies `WEB_BASE=https://trendyreports.io` for checkout
 and portal return URLs; it does not change that production value automatically.
 
 Before enabling purchase readiness, drain the legacy checkout writers and
-inventory existing subscriptions/open sessions. Unknown legacy operations must
+inventory existing subscriptions/open sessions. Count authoritative Stripe
+subscriptions AND Stripe-bound accounts by current price ID and mode, comparing
+each with the planned canonical catalog. Show every non-canonical price bucket
+and unmatched/ambiguous binding before approval or merge. Existing paying
+subscriptions must keep resolving their plan after the catalog changes.
+
+Updating plans.stripe_price_id is a production price-mapping write, separately
+authorized to Jerry, not part of migration application. Before that write,
+Jerry must either explicitly authorize and install validated legacy aliases or
+explicitly migrate affected subscriptions; Codex performs neither implicitly.
+Stop the catalog switch if any current price lacks an unambiguous retained
+mapping. Repeat the read-only inventory after Jerry's change before enabling
+purchases. Legacy aliases stay until no subscriptions require them. Unknown legacy operations must
 be resolved before issuing new links. The env transition supplies a controlled
 go-live checkpoint, not permission for an automatic live configuration change.
 
@@ -164,7 +209,14 @@ go-live checkpoint, not permission for an automatic live configuration change.
 - Every nonterminal subscription routes to portal; terminal re-subscription is
   safe; sponsored/company refusals and cross-account journal isolation hold.
 - Upgrade now/prorated; downgrade before/at/after period end, missed prior
-  callback, repeated callback, and LR-013 unpaid/paused/grace recovery cases.
+  callback, repeated callback, portal issued before renewal, dashboard changes,
+  older portal sessions, and LR-013 unpaid/paused/grace recovery cases.
+- Canonical catalog replacement retains legacy subscriber resolution via
+  validated aliases; unknown/ambiguous prices block go-live, not silently
+  quarantine known paying subscribers. Terminal attempt completion and safe
+  later re-subscription hold across lost callbacks and reconciliation retries.
+- Incomplete first-payment recovery works in test mode; bpc_ selection/settings
+  validation and absence of all retired runtime env readers are proven.
 - All provider reads/writes cancel within their limits; unrelated health
   requests remain responsive and no account row lock spans the provider.
 - Offline Node 22 typecheck/web tests and rendered purchase/management states.
