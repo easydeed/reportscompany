@@ -75,14 +75,15 @@ def test_reinstatement_clears_pending_downgrade_and_replacement_is_bound(databas
 
 
 def test_cancellation_and_paid_downgrade_wait_for_period_end(database,monkeypatch):
+    period = dict(current_period_start=int(time.time())-3600, current_period_end=int(time.time())+3600)
     query(database,"UPDATE accounts SET plan_slug='pro' RETURNING id")
     query(database,"UPDATE plans SET market_reports_limit=1 WHERE plan_slug='starter' RETURNING plan_slug")
-    provider(monkeypatch,[sub()])
+    provider(monkeypatch,[sub(**period)])
     assert process(envelope('evt_basis',created=50))['state']=='processed'
-    provider(monkeypatch,[sub(price='price_starter')])
+    provider(monkeypatch,[sub(price='price_starter', **period)])
     assert process(envelope())['state']=='processed'
     assert query(database,'SELECT plan_slug,plan_downgrade_to FROM accounts') == [('pro','starter')]
-    provider(monkeypatch,[sub(cancel_at_period_end=True)])
+    provider(monkeypatch,[sub(cancel_at_period_end=True, **period)])
     assert process(envelope('evt_cancel',created=200))['state']=='processed'
     assert query(database,'SELECT plan_slug,plan_downgrade_to FROM accounts') == [('pro','free')]
 

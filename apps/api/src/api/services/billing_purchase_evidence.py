@@ -2,7 +2,7 @@
 import os
 from collections.abc import Mapping
 
-from ..config.billing import PRICE_ENV
+from ..config.billing import PRICE_ENV, validate_stripe_config
 from .billing_checkout_provider import call, safe_url, validate_price, validate_portal
 from .plan_lookup import get_plan_slug_for_stripe_price
 
@@ -85,7 +85,8 @@ def canonical(cur, slug, *, purchase):
     catalog = dict(cur.fetchall())
     if len(catalog) != 2 or any(not p or not p.startswith('price_') for p in catalog.values()):
         raise ValueError('catalog_not_ready')
-    if purchase and any(os.getenv(PRICE_ENV[k]) != v for k, v in catalog.items()):
+    if purchase and (not validate_stripe_config()[0]
+                     or any(os.getenv(PRICE_ENV[k]) != v for k, v in catalog.items())):
         raise ValueError('purchase_configuration_not_ready')
     if slug is not None and slug not in catalog:
         raise ValueError('plan_not_available')

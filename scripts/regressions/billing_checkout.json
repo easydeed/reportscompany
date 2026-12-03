@@ -54,5 +54,12 @@
     "old": "a.price_id=%s AND a.livemode=%s",
     "new": "a.price_id=%s AND a.livemode=%s AND false",
     "test": "apps/api/tests/test_billing_purchase_periods.py::test_legacy_alias_keeps_paying_subscriber_after_catalog_switch"
+  },
+  {
+    "name": "Old terminal subscription completes an unrelated open purchase",
+    "file": "apps/api/src/api/services/billing_periods.py",
+    "old": "AND (subscription_id=%s OR (subscription_id IS NULL AND NOT %s))",
+    "new": "AND (subscription_id=%s OR (subscription_id IS NULL AND (%s OR true)))",
+    "test": "apps/api/tests/test_billing_purchase_recovery.py::test_old_cancelled_subscription_does_not_complete_open_purchase"
   }
 ]

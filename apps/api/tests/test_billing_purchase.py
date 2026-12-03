@@ -23,6 +23,8 @@ def shop(database, monkeypatch):
     query(database, 'UPDATE accounts SET stripe_customer_id=NULL RETURNING id')
     monkeypatch.setattr(store, 'db_conn', database)
     monkeypatch.setattr(purchase, 'STRIPE_SECRET_KEY', 'sk_test_offline')
+    monkeypatch.setenv('STRIPE_SECRET_KEY', 'sk_test_offline')
+    monkeypatch.setenv('STRIPE_WEBHOOK_SECRET', 'whsec_offline')
     monkeypatch.setenv('STRIPE_PRICE_GROWTH_MONTH', 'price_starter')
     monkeypatch.setenv('STRIPE_PRICE_GROWTH_PLUS_MONTH', 'price_pro')
     monkeypatch.setenv('STRIPE_PORTAL_CONFIGURATION_ID', 'bpc_fixture')
@@ -103,6 +105,7 @@ def test_checkout_retry_reuses_one_customer_and_session(shop, database):
     params = next(c[2] for c in calls if c[:2] == ('checkout.sessions', 'create'))
     assert params['success_url'] == 'https://trendyreports.io/app/settings/billing?checkout=success'
     assert params['cancel_url'] == 'https://trendyreports.io/app/settings/billing?checkout=cancelled'
+    assert query(database, 'SELECT customer_params FROM billing_checkout_attempts') == [({},)]
 
 
 @pytest.mark.parametrize('lost', ['customers', 'checkout.sessions'])
@@ -156,6 +159,13 @@ def test_unknown_session_after_key_window_holds_for_review(shop, database):
 
 def test_config_not_ready_does_not_create_customer(shop, monkeypatch):
     monkeypatch.delenv('STRIPE_PRICE_GROWTH_MONTH')
+    with pytest.raises(HTTPException):
+        purchase.checkout(ACCOUNT, 'starter')
+    assert shop[2] == []
+
+
+def test_missing_webhook_secret_disables_new_purchase(shop, monkeypatch):
+    monkeypatch.delenv('STRIPE_WEBHOOK_SECRET')
     with pytest.raises(HTTPException):
         purchase.checkout(ACCOUNT, 'starter')
     assert shop[2] == []

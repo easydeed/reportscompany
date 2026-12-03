@@ -1,5 +1,8 @@
 -- Pre-0073 read-only impact counts. Provider inventory is a separate read-only GET report.
 BEGIN READ ONLY;
+SET LOCAL app.current_user_role = 'ADMIN';
+-- This does not bypass RLS: it makes a restricted role fail instead of printing false zeroes.
+SET LOCAL row_security = off;
 SELECT account_type,billing_status,count(*) AS accounts,
        count(*) FILTER (WHERE stripe_customer_id IS NOT NULL) AS customer_bound,
        count(*) FILTER (WHERE stripe_subscription_id IS NOT NULL) AS subscription_bound,

@@ -42,11 +42,11 @@ def record(cur, snapshot, account_id, old, deferred_lower):
     return None
 
 
-def complete_attempt(cur, snapshot, account_id):
+def complete_attempt(cur, snapshot, account_id, terminal):
     cur.execute("""UPDATE billing_checkout_attempts SET stage='complete',
         subscription_id=%s,updated_at=clock_timestamp()
         WHERE account_id=%s AND livemode=%s AND customer_id=%s
         AND stage NOT IN ('complete','expired','needs_review')
-        AND (subscription_id IS NULL OR subscription_id=%s)""",
+        AND (subscription_id=%s OR (subscription_id IS NULL AND NOT %s))""",
         (snapshot['subscription_id'],account_id,snapshot['livemode'],
-         snapshot['customer_id'],snapshot['subscription_id']))
+         snapshot['customer_id'],snapshot['subscription_id'],terminal))

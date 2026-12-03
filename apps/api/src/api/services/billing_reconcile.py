@@ -1,5 +1,6 @@
 """LR-012 apply authoritative customer-bound state after the account advisory lock."""
 import time
+from copy import copy
 from .billing_lock import lock_account, BudgetCursor
 from .billing_entitlements import past_due_anchor, persist_payment_state
 from .billing_provider import subscriptions, choose_snapshot
@@ -23,7 +24,9 @@ def _restrict_observation(cur,e,snapshot,reason,budget):
 
 def reconcile(cur, e, cursor_guard, *, budget=None, advance_cursor=True):
     acquired = lock_account(cur, e['account_id'])
-    budget = budget or acquired
+    # The four-second DB tail below belongs to this reconcile, not to later
+    # portal calls in the checkout request's shared overall deadline.
+    budget = copy(budget) if budget is not None else acquired
     cur = BudgetCursor(cur, budget)
     # Plain read: user-facing account-row updates do not wait for the provider.
     cur.execute("SELECT stripe_customer_id,stripe_subscription_id FROM accounts WHERE id=%s::uuid",
@@ -113,7 +116,7 @@ def reconcile(cur, e, cursor_guard, *, budget=None, advance_cursor=True):
         update_account_billing_state(cur, account_id=e['account_id'],
             subscription=None if terminal else {'id':snapshot['subscription_id'],'status':snapshot['status']})
     persist_payment_state(cur,e['account_id'],snapshot['status'],since,invoice,snapshot.get('_recovered_invoice'))
-    complete_attempt(cur, snapshot, e['account_id'])
+    complete_attempt(cur, snapshot, e['account_id'], terminal or snapshot['status']=='incomplete_expired')
     if advance_cursor:
         cur.execute("""UPDATE billing_subscription_cursors SET created=%s,event_id=%s
         WHERE livemode=%s AND subscription_id=%s""",

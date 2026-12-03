@@ -53,6 +53,7 @@ def _customer(account_id, attempt, budget):
                     (customer, account_id))
         # Start the separate session operation's lifetime only after binding.
         store.transition(cur, fresh, 'session_pending', customer_id=customer,
+                         customer_params={},
                          operation_started_at=datetime.now(timezone.utc))
 
 
@@ -137,6 +138,12 @@ def _checkout(account_id, slug, budget):
                         or completed.get('customer') != account['stripe_customer_id']
                         or completed.get('livemode') is not live):
                     raise ValueError('subscription_binding_invalid')
+                with store.transaction(account_id, budget) as (cur, latest):
+                    fresh = store.checked(cur, latest, attempt)
+                    if (fresh['session_id'] != obj['id']
+                            or fresh['subscription_id'] not in (None, ident)):
+                        raise ValueError('subscription_binding_changed')
+                    store.transition(cur, fresh, fresh['stage'], subscription_id=ident)
                 if _reconcile_subscription(account_id, completed, live, budget):
                     continue
                 raise ValueError('subscription_reconciliation_pending')

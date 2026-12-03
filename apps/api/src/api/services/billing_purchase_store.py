@@ -45,13 +45,15 @@ def current(cur, account_id):
 
 
 def new(cur, account, live, plan, price):
-    cur.execute('SELECT email FROM users WHERE account_id=%s::uuid ORDER BY id LIMIT 1',
-                (account['id'],))
-    user = cur.fetchone()
-    if not user:
-        raise HTTPException(400, 'No user found for this account')
-    params = {'email': user[0], 'metadata': {'account_id': account['id'],
-                                           'account_name': account['name']}}
+    params = {}
+    if not account['stripe_customer_id']:
+        cur.execute('SELECT email FROM users WHERE account_id=%s::uuid ORDER BY id LIMIT 1',
+                    (account['id'],))
+        user = cur.fetchone()
+        if not user:
+            raise HTTPException(400, 'No user found for this account')
+        params = {'email': user[0], 'metadata': {'account_id': account['id'],
+                                               'account_name': account['name']}}
     stage = 'session_pending' if account['stripe_customer_id'] else 'customer_pending'
     cur.execute("""INSERT INTO billing_checkout_attempts
         (id,account_id,livemode,plan_slug,price_id,stage,customer_id,customer_params)
@@ -70,12 +72,12 @@ def review(account_id, attempt_id, reason, budget):
 
 def transition(cur, attempt, stage, **values):
     allowed = {'customer_id', 'session_id', 'subscription_id', 'session_url', 'expires_at',
-               'session_params', 'operation_started_at', 'reason'}
+               'session_params', 'customer_params', 'operation_started_at', 'reason'}
     if not values.keys() <= allowed:
         raise ValueError('invalid_journal_field')
     # Column names come only from the fixed allowlist, never a request.
     columns = ','.join(f'{k}=%s' for k in values)
-    params = [Jsonb(v) if k == 'session_params' else v for k, v in values.items()]
+    params = [Jsonb(v) if k in ('session_params','customer_params') else v for k, v in values.items()]
     cur.execute(f"""UPDATE billing_checkout_attempts SET stage=%s,updated_at=clock_timestamp()
         {',' + columns if columns else ''} WHERE id=%s AND account_id=%s AND stage=%s""",
         [stage, *params, attempt['id'], attempt['account_id'], attempt['stage']])

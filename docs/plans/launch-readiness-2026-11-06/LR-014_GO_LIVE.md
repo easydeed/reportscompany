@@ -35,6 +35,8 @@ needed on Vercel, worker or ticker.
 Growth is starter, $19/month, product `prod_VexkO3eDQhdlDr`.
 Growth Plus is pro, $29/month, product `prod_VexlkMlXRRVr9r`.
 Code expects **price_**, never **prod_**, in price variables.
+The approved $19/$29 amounts are deliberately validated in code. A future
+amount change needs a reviewed code change as well as Jerry's price/env changes.
 Retire STRIPE_PRICE_PRO_MONTH after the new code is deployed as well.
 
 Existing settings stay private: STRIPE_SECRET_KEY is the live secret key;
@@ -83,6 +85,10 @@ only authoritative reconciliation grants access.
 If a purchase result is unknown, retry the same durable operation within its
 23-hour window. Beyond it, recover only a known session ID or hold for review.
 Do not clear the journal, reset keys or make a replacement subscription.
+The frozen customer email/body is cleared atomically when the customer binding
+commits. Attempts starting with an existing customer do not store it. An
+unresolved customer-creation attempt retains its frozen body for recovery and
+needs operator handling if abandoned; this PR adds no automatic retention sweep.
 
 Rolling back code leaves additive tables intact. Do not re-enable old checkout
 writers after adopting new journals: stop new purchases and review the state

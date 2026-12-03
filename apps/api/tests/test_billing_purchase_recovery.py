@@ -9,6 +9,7 @@ from psycopg import sql
 
 from api.services import billing_purchase as purchase, billing_purchase_store as store
 from api.services import billing_purchase_evidence as evidence
+from api.services.billing_lock import Budget
 from test_billing_purchase import shop
 from test_billing_events_postgres import ACCOUNT, database, query, pytestmark
 
@@ -174,3 +175,40 @@ def test_database_rejects_a_second_nonterminal_attempt(shop, database):
             (id,account_id,livemode,plan_slug,price_id,stage,customer_params)
             SELECT gen_random_uuid(),account_id,livemode,plan_slug,price_id,
                    'customer_pending',customer_params FROM billing_checkout_attempts RETURNING id""")
+
+
+def test_reconcile_database_tail_does_not_shorten_portal_request_budget(shop):
+    purchase.checkout(ACCOUNT, 'starter')
+    start = int(time.time())-600
+    subscription = {'id': 'sub_fixture', 'customer': 'cus_fixture', 'livemode': False,
+        'status': 'active', 'cancel_at_period_end': False,
+        'items': {'data': [{'price': {'id': 'price_starter'},
+            'current_period_start': start, 'current_period_end': start+86400}]}}
+    shop[3].append(subscription)
+    budget = Budget(purchase.REQUEST_SECONDS)
+    original = budget.end
+    assert purchase._reconcile_subscription(ACCOUNT, subscription, False, budget)
+    assert budget.end == original
+
+
+def test_pending_purchase_protects_other_writers_before_customer_binding(shop, database, monkeypatch):
+    from api.services.billing_lock import require_unbound
+    monkeypatch.setattr(evidence, 'configuration', lambda *args: (_ for _ in ()).throw(ValueError('unsafe')))
+    with pytest.raises(HTTPException):
+        purchase.checkout(ACCOUNT, 'starter')
+    assert query(database, 'SELECT stripe_customer_id FROM accounts') == [(None,)]
+    with database() as (_, cur), pytest.raises(HTTPException) as error:
+        require_unbound(cur, ACCOUNT)
+    assert error.value.status_code == 409
+
+
+@pytest.mark.parametrize('status', ['canceled', 'incomplete_expired'])
+def test_old_cancelled_subscription_does_not_complete_open_purchase(shop, database, status):
+    purchase.checkout(ACCOUNT, 'starter')
+    start = int(time.time())-40*86400
+    old = {'id': 'sub_old', 'customer': 'cus_fixture', 'livemode': False, 'status': status,
+        'cancel_at_period_end': False, 'items': {'data': [{'price': {'id': 'price_starter'},
+            'current_period_start': start, 'current_period_end': start+30*86400}]}}
+    shop[3].append(old)
+    purchase._reconcile_subscription(ACCOUNT, old, False, Budget(10))
+    assert query(database, 'SELECT stage,subscription_id FROM billing_checkout_attempts') == [('open', None)]

@@ -26,6 +26,8 @@ def inventory():
         raise ValueError('Stripe mode unavailable')
     with db_conn() as (_, cur):
         cur.execute('SET TRANSACTION READ ONLY')
+        cur.execute("SET LOCAL app.current_user_role='ADMIN'")
+        cur.execute('SET LOCAL row_security=off')
         cur.execute("SET LOCAL statement_timeout='5s'")
         cur.execute('SELECT stripe_customer_id,stripe_subscription_id FROM accounts '
                     'WHERE stripe_customer_id IS NOT NULL OR stripe_subscription_id IS NOT NULL')
@@ -40,6 +42,11 @@ def inventory():
     budget = Budget(60)
     rows = call(budget, 'subscriptions', 'list', {'status': 'all', 'limit': 100})
     sessions = call(budget, 'checkout.sessions', 'list', {'status': 'open', 'limit': 100})
+    if any(s.get('livemode') is not mode for s in sessions):
+        raise ValueError('Session inventory mode mismatch')
+    ongoing_counts = Counter(s.get('customer') for s in rows
+        if s.get('status') not in ('canceled','incomplete_expired'))
+    checkout_counts = Counter(s.get('customer') for s in sessions)
     counts, accounts = Counter(), Counter()
     lookup, unknown = {}, 0
     for sub in rows:
@@ -78,6 +85,8 @@ def inventory():
             if p not in mapped and s not in ('canceled','incomplete_expired')),
         'unmatched_bound_accounts': unmatched, 'unsupported_item_shapes': unknown,
         'ambiguous_price_mappings': len(ambiguous),
+        'customers_with_multiple_ongoing_subscriptions': sum(n > 1 for n in ongoing_counts.values()),
+        'customers_with_multiple_open_checkouts': sum(n > 1 for n in checkout_counts.values()),
         'open_checkout_sessions': len(sessions)}
 
 
