@@ -11,7 +11,7 @@ from test_billing_events_postgres import database, envelope, query, ACCOUNT, pyt
 
 def sub(ident='sub_fixture', customer='cus_fixture', price='price_pro', **kw):
     result = dict(id=ident, customer=customer, livemode=False, status='active',
-                  current_period_end=int(time.time())+3600,
+                  current_period_end=int(time.time())+3600,current_period_start=int(time.time())-3600,
                   items={'data':[{'price':{'id':price}}]})
     result.update(kw)
     return result
@@ -77,6 +77,8 @@ def test_reinstatement_clears_pending_downgrade_and_replacement_is_bound(databas
 def test_cancellation_and_paid_downgrade_wait_for_period_end(database,monkeypatch):
     query(database,"UPDATE accounts SET plan_slug='pro' RETURNING id")
     query(database,"UPDATE plans SET market_reports_limit=1 WHERE plan_slug='starter' RETURNING plan_slug")
+    provider(monkeypatch,[sub()])
+    assert process(envelope('evt_basis',created=50))['state']=='processed'
     provider(monkeypatch,[sub(price='price_starter')])
     assert process(envelope())['state']=='processed'
     assert query(database,'SELECT plan_slug,plan_downgrade_to FROM accounts') == [('pro','starter')]

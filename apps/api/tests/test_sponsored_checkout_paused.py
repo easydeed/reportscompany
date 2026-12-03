@@ -12,7 +12,6 @@ self-upgrade").
 """
 import os
 import uuid
-from types import SimpleNamespace
 
 import pytest
 
@@ -68,25 +67,15 @@ def account(client):
 @pytest.fixture
 def stripe(monkeypatch):
     """Configured Stripe whose every call is recorded instead of sent."""
-    from api.routes import billing
+    from api.services import billing_purchase, billing_purchase_evidence
     calls = []
+    def forbidden(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError('A refused account reached the provider')
+    monkeypatch.setattr(billing_purchase, 'STRIPE_SECRET_KEY', 'sk_test_offline')
+    monkeypatch.setattr(billing_purchase, 'call', forbidden)
+    monkeypatch.setattr(billing_purchase_evidence, 'call', forbidden)
 
-    class StripeError(Exception):
-        pass
-
-    fake = SimpleNamespace(
-        error=SimpleNamespace(StripeError=StripeError),
-        Customer=SimpleNamespace(create=lambda **kw: calls.append(("Customer.create", kw)) or SimpleNamespace(id="cus_test")),
-        checkout=SimpleNamespace(Session=SimpleNamespace(
-            create=lambda **kw: calls.append(("Session.create", kw)) or SimpleNamespace(url="https://checkout.test/s"))),
-    )
-    monkeypatch.setattr(billing, "stripe", fake)
-    monkeypatch.setattr(billing, "create_customer", lambda email, aid, name:
-        calls.append(("Customer.create", {"email": email, "metadata": {"account_id": aid,
-            "account_name": name}})) or "cus_test")
-    monkeypatch.setattr(billing, "validate_stripe_config", lambda: (True, []))
-    monkeypatch.setattr(billing, "get_plan_by_slug",
-                        lambda cur, slug: {"plan_slug": slug, "plan_name": "Growth", "stripe_price_id": "price_test"})
     return calls
 
 
@@ -112,12 +101,13 @@ def test_retrying_stays_refused(client, account, stripe):
     assert stripe == []
 
 
-def test_an_unsponsored_agent_still_reaches_checkout(client, account, stripe):
+def test_unsponsored_agent_is_not_pilot_gated_but_missing_purchase_config_is_safe(client, account, stripe):
     aid, auth = account()
     r = client.post("/v1/billing/checkout", json={"plan_slug": "starter"}, headers=auth)
-    assert r.status_code == 200, r.text
-    assert r.json() == {"url": "https://checkout.test/s"}
-    assert [name for name, _ in stripe] == ["Customer.create", "Session.create"]
+    assert r.status_code == 503, r.text
+    assert r.json()['detail']['error'] == 'billing_pending'
+    assert stripe == []
+    assert _customer_id(aid) is None
 
 
 def test_a_company_account_keeps_its_own_refusal(client, account, stripe):
