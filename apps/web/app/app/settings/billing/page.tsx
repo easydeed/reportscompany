@@ -123,7 +123,7 @@ export default function BillingPage() {
   useEffect(() => {
     const checkoutStatus = searchParams.get("checkout")
     if (checkoutStatus === "success") {
-      toast({ title: "Subscription activated", description: "Your plan has been upgraded successfully." })
+      toast({ title: "Checkout returned", description: "We are confirming your subscription with Stripe. Your plan updates after confirmation." })
       router.replace("/app/settings/billing")
     } else if (checkoutStatus === "cancelled") {
       toast({ title: "Checkout cancelled", description: "No changes were made to your plan.", variant: "destructive" })
@@ -161,7 +161,7 @@ export default function BillingPage() {
     } catch (error) {
       toast({
         title: "Error",
-        description: "Failed to start checkout",
+        description: "We could not confirm the result. Try again to recover the same checkout.",
         variant: "destructive",
       })
     } finally {
@@ -220,6 +220,7 @@ export default function BillingPage() {
   const currentPlanSlug = billingData?.account?.plan_slug || "free"
   const accountType = billingData?.account?.account_type || "REGULAR"
   const showStripeActions = accountType === "REGULAR" && (billingData?.account?.has_stripe_customer ?? currentPlanSlug !== "free")
+  const manageSubscription = showStripeActions && ["active", "trialing", "past_due", "incomplete", "unpaid", "paused"].includes(billingData?.account?.billing_status ?? "")
   const offerCheckout = checkoutOffered(billingData)
 
   return (
@@ -384,7 +385,7 @@ export default function BillingPage() {
                       </ul>
 
                       <Button
-                        onClick={() => checkout(plan.slug)}
+                        onClick={() => manageSubscription ? openBillingPortal() : checkout(plan.slug)}
                         disabled={billingLoading || isCurrent || plan.price === 0}
                         variant={isCurrent ? "secondary" : plan.popular ? "default" : "outline"}
                         size="sm"
@@ -398,7 +399,7 @@ export default function BillingPage() {
                         ) : plan.price > 0 ? (
                           <>
                             <Zap className="w-4 h-4 mr-1.5" />
-                            {isDowngrade ? "Change Plan" : "Upgrade"}
+                            {manageSubscription ? "Manage plan" : isDowngrade ? "Change Plan" : "Upgrade"}
                           </>
                         ) : (
                           "Free Plan"

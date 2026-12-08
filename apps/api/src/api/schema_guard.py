@@ -32,7 +32,7 @@ import logging
 import os
 import sys
 
-REQUIRED_MIGRATION = "0072_payment_status_entitlements.sql"
+REQUIRED_MIGRATION = "0073_single_subscription_checkout.sql"
 
 logger = logging.getLogger("schema_guard")
 

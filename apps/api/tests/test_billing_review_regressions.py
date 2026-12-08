@@ -20,11 +20,11 @@ def test_existing_cursor_serializes_two_different_events(database, monkeypatch):
     real_price, real_cursor = billing_reconcile.get_plan_slug_for_stripe_price, billing._cursor
     results, errors = {}, []
 
-    def slow_price(cur, price):
+    def slow_price(cur, price, **kwargs):
         if price == 'price_starter':
             paused.set()
             assert release.wait(5), 'test did not release newer event'
-        return real_price(cur, price)
+        return real_price(cur, price, **kwargs)
 
     def observed_cursor(cur, e):
         if e['event_id'] == 'evt_old':

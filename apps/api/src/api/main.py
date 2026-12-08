@@ -135,6 +135,11 @@ app.include_router(postal_address_router)
 def _require_schema():
     from .schema_guard import enforce
     enforce(settings.DATABASE_URL, "api")
+    from .config.billing import validate_stripe_config
+    ready, missing = validate_stripe_config()
+    if not ready:
+        logging.getLogger('api.billing').warning(
+            'New billing purchases disabled until configured: %s', ', '.join(missing))
 
 
 # ── Pool shutdown ────────────────────────────────────────────────────────────

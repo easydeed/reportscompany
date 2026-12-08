@@ -75,6 +75,9 @@ def normalize_verified_event(event: Mapping, *, expected_live: bool) -> dict:
         out["reason"] = "unsupported_subscription_items"
         return out
     item = items[0]
+    starts = [v for v in (item.get('current_period_start'), obj.get('current_period_start')) if v is not None]
+    out['period_start'] = (starts[0] if starts and all(_epoch(v) is not None for v in starts)
+                           and len(set(starts)) == 1 else None)
     out["price_id"] = _text(_map(item.get("price")).get("id"))
     if not out["price_id"]:
         out["reason"] = "missing_price"
