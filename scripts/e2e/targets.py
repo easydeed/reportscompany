@@ -42,7 +42,7 @@ TARGET_NAMES = re.compile(
 # The only variables a child inherits from the launcher. Everything else in the
 # child's environment is set explicitly by the launcher.
 INHERITED = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "TERM",
-             "PLAYWRIGHT_BROWSERS_PATH", "E2E_NETNS", "CI", "GITHUB_ACTIONS")
+             "PLAYWRIGHT_BROWSERS_PATH", "E2E_CHROMIUM_EXECUTABLE", "E2E_NETNS", "CI", "GITHUB_ACTIONS")
 
 
 class TargetRefused(RuntimeError):

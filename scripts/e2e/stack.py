@@ -45,7 +45,10 @@ import targets  # noqa: E402
 
 PG_PORT, REDIS_PORT, VENDORS_PORT, API_PORT, WEB_PORT = 15432, 16379, 18900, 18000, 13000
 API = f"http://127.0.0.1:{API_PORT}"
-WEB = f"http://127.0.0.1:{WEB_PORT}"
+# `next start` builds middleware redirect URLs with the host "localhost", whatever
+# the request's Host; serving the browser on that same origin keeps the session
+# cookie across those redirects. Still loopback (§4), resolved by /etc/hosts.
+WEB = f"http://localhost:{WEB_PORT}"
 VENDORS = f"http://127.0.0.1:{VENDORS_PORT}"
 BUILD_STAMP = ROOT / "apps" / "web" / ".next" / "e2e-api-base"
 # pnpm links `next` into the web package, not the root.
@@ -123,6 +126,7 @@ class Stack:
         self.keep_logs = Path(logs_dir)
         self.procs = []
         self.jwt = uuid.uuid4().hex + uuid.uuid4().hex
+        self.identities = self.dir / "identities.json"
 
     def spawn(self, name, argv, env, cwd=ROOT):
         out = open(self.logs / f"{name}.log", "w")
@@ -193,6 +197,11 @@ class Stack:
         targets.verify_db(self.run, self.run.dsn)
         subprocess.run([sys.executable, str(ROOT / "scripts" / "run_migrations.py")], env=self.env(), check=True,
                        stdout=open(self.logs / "migrations.log", "w"), stderr=subprocess.STDOUT)
+        # §5: per-run passwords; identities stay in the run directory (deleted at shutdown).
+        subprocess.run([sys.executable, str(HERE / "seed.py")], check=True,
+                       env=self.env(E2E_RUN_ID=self.run.run_id, E2E_PG_PORT=str(PG_PORT),
+                                     E2E_REDIS_PORT=str(REDIS_PORT), E2E_IDENTITIES=str(self.identities)),
+                       stdout=open(self.logs / "seed.log", "w"), stderr=subprocess.STDOUT)
 
         v = self.spawn("vendors", [sys.executable, str(HERE / "fake_vendors.py"), "--port", str(VENDORS_PORT),
                                    "--inbox", str(self.dir / "inbox.jsonl")], self.env())
@@ -267,7 +276,8 @@ def inside(args):
     try:
         stack.up()
         env = stack.env(E2E_BASE_URL=WEB, E2E_API_URL=API, E2E_INBOX_URL=VENDORS,
-                        E2E_RUN_ID=stack.run.run_id, E2E_LOGS=str(stack.keep_logs))
+                        E2E_RUN_ID=stack.run.run_id, E2E_LOGS=str(stack.keep_logs),
+                        E2E_IDENTITIES=str(stack.identities))
         # The command is the test runner; it gets no database or Redis URL.
         for name in ("DATABASE_URL", "REDIS_URL", "CELERY_RESULT_URL"):
             env.pop(name, None)

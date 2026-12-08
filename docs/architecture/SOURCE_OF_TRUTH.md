@@ -174,7 +174,7 @@ Standalone Next.js preview apps for developing report layouts, schedule builders
 | Release checks | `release-check.yml` | Every PR, push to main, merge group, or manual run; always emits Release gate. |
 | Backend tests | `backend-tests.yml` | Reusable/manual; selected by Release checks for `.github/workflows/**`, `.node-version`, `.npmrc`, `.nvmrc`, `.python-version`, `apps/api/**`, `apps/web/**`, `apps/worker/**`, `db/**`, `docker-compose.yml`, `docs/**`, `libs/shared/**`, `package-lock.json`, `package.json`, `packages/**`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `pytest.ini`, `scripts/**`, `scripts/release_gate.py`, `tests/**`, `tests/test_release_gate.py`, `tools/**`. |
 | Frontend tests | `frontend-tests.yml` | Reusable/manual; selected by Release checks for `.github/workflows/**`, `.node-version`, `.npmrc`, `.nvmrc`, `apps/web/**`, `e2e/**`, `package-lock.json`, `package.json`, `packages/**`, `playwright.config.ts`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `scripts/release_gate.py`, `tests/test_release_gate.py`. |
-| E2E network fence | `e2e-fence.yml` | PR touching `scripts/e2e/**` or its own file `.github/workflows/e2e-fence.yml`, or manual. **Advisory, not in the Release gate.** Proves on a GitHub-hosted runner that LR-026's isolated namespace (scripts/e2e/netns.py) lets nothing out and keeps loopback working, then that the whole isolated stack (its own PostgreSQL 17 and Redis, vendor doubles, API, worker, ticker, production web build) comes up inside it and passes a smoke. |
+| E2E network fence | `e2e-fence.yml` | PR touching `scripts/e2e/**`, `e2e/**`, `playwright.config.ts` or its own file `.github/workflows/e2e-fence.yml`, or manual. **Advisory, not in the Release gate.** Proves on a GitHub-hosted runner that LR-026's isolated namespace (scripts/e2e/netns.py) lets nothing out and keeps loopback working, then that the whole isolated stack (its own PostgreSQL 17 and Redis, vendor doubles, API, worker, ticker, production web build) comes up inside it, passes a smoke, and passes J10 (every role's boundaries). |
 
 > **THIS TABLE WAS WRONG ON EVERY ROW, ALL IN THE SAME DIRECTION: claiming coverage that does
 > not exist.** Corrected over 2026-09-30 and 2026-10-01.
@@ -421,7 +421,7 @@ pytest tests/ -v
 .github/workflows/backend-tests.yml    # reusable; docs/** also selects these tests
 .github/workflows/frontend-tests.yml   # reusable; includes typecheck and Jest
 
-# Advisory, PR touching scripts/e2e/** (LR-026). Not part of the Release gate.
+# Advisory, PR touching scripts/e2e/**, e2e/** or playwright.config.ts (LR-026). Not part of the Release gate.
 .github/workflows/e2e-fence.yml        # proves the e2e network namespace and isolated stack on the runner
 ```
 
