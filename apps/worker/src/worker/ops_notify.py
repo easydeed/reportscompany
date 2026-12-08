@@ -368,9 +368,10 @@ def _twilio_client():
     from .sms import send as sms_send
     if not all([sms_send.TWILIO_ACCOUNT_SID, sms_send.TWILIO_AUTH_TOKEN, sms_send.TWILIO_PHONE_NUMBER]):
         return None, None
-    from twilio.http.http_client import TwilioHttpClient
     from twilio.rest import Client
-    http = TwilioHttpClient(timeout=CALL_TIMEOUT_S, logger=_twilio_log)
+    from . import vendor_endpoints
+    # Twilio's own client, or under ENVIRONMENT=e2e only the LR-026 loopback one.
+    http = vendor_endpoints.twilio_http_client_class()(timeout=CALL_TIMEOUT_S, logger=_twilio_log)
     return Client(sms_send.TWILIO_ACCOUNT_SID, sms_send.TWILIO_AUTH_TOKEN, http_client=http), \
         sms_send.TWILIO_PHONE_NUMBER
 

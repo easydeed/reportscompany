@@ -15,6 +15,8 @@ from typing import Optional
 
 import httpx
 
+from .. import vendor_endpoints
+
 logger = logging.getLogger(__name__)
 
 # Configuration
@@ -23,7 +25,8 @@ TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")
 TWILIO_PHONE_NUMBER = os.getenv("TWILIO_PHONE_NUMBER", "")
 
 # Twilio API base URL
-TWILIO_API_BASE = "https://api.twilio.com/2010-04-01"
+# LR-026: the origin is a loopback double only under ENVIRONMENT=e2e.
+TWILIO_API_BASE = vendor_endpoints.origin("TWILIO_API_BASE") + "/2010-04-01"
 
 
 class TwilioSMSError(Exception):

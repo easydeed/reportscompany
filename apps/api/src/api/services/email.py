@@ -17,10 +17,11 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Dict, Any, List
 import httpx
 from ..settings import settings
+from .. import vendor_endpoints
 
 logger = logging.getLogger(__name__)
 
-SENDGRID_API_URL = "https://api.sendgrid.com/v3/mail/send"
+SENDGRID_API_URL = vendor_endpoints.sendgrid_send_url()  # LR-026: loopback double only under ENVIRONMENT=e2e
 
 
 def _parse_from_address(from_addr: str) -> Dict[str, str]:
