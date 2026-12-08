@@ -1,5 +1,9 @@
 # LR-014 billing rollout checklist
 
+0073 and #338 are deployed as `d8b12c92`. The prepared isolated acceptance
+procedure and exact remaining steps are in [LR-014_SANDBOX_ACCEPTANCE.md](LR-014_SANDBOX_ACCEPTANCE.md).
+Real Stripe sandbox acceptance is still pending; deployment success is not payment proof.
+
 Code first; Jerry changes production configuration only after code review and
 the reported read-only customer-impact inventory. No real-card checkout tests.
 Migration 0073 is additive and does not populate aliases or change a plan price.
