@@ -36,7 +36,7 @@ def validate(values):
         raise SandboxStop('WEB_BASE must be http://127.0.0.1:3014.')
     if values.get('ENVIRONMENT') != 'development':
         raise SandboxStop('ENVIRONMENT must be development.')
-    if values.get('REDIS_URL') != 'redis://127.0.0.1:6379/14':
+    if values.get('REDIS_URL') != 'redis://127.0.0.1:6384/14':
         raise SandboxStop('Use only the dedicated local Redis database 14.')
     for name in PRICES:
         if not re.fullmatch(r'price_[A-Za-z0-9]+', values.get(name, '')):

@@ -16,9 +16,11 @@ This is an execution checklist, not a completed payment acceptance receipt.
 - Fresh **local-only** `lr014_acceptance_20261203` database at 127.0.0.1:55475:
   all 74 migrations applied from source, zero provider bindings/checkout attempts.
   No production dump was copied. The ordinary migration seed accounts are local.
-- Real Stripe sandbox payment/browser/webhook acceptance: **NOT RUN**.
-- Local Redis did not answer the readiness probe; the official Stripe CLI is
-  not installed in this session. Both are setup prerequisites, not passed checks.
+- Real Stripe sandbox acceptance completed **2026-12-08: 14/14 on candidate
+  `3934be14` (#341)**. Main has two provider-contract defects; this is not a
+  claim that deployed main already passes. See [the receipt](LR-014_SANDBOX_RESULTS.md).
+- Stripe CLI 1.56.1 and dedicated local Redis 8.0.5 on port 6384 are installed.
+  Node 22 production build and actual sandbox-backed billing renders passed.
 
 ## Required isolated setup
 
@@ -44,7 +46,7 @@ Copy `scripts/live/lr014/sandbox.env.example` into an ignored
 | STRIPE_WEBHOOK_SECRET | Local sandbox listener's `whsec_`, not production's secret |
 | DATABASE_URL | Template's dedicated localhost database only |
 | WEB_BASE | `http://127.0.0.1:3014` |
-| REDIS_URL | `redis://127.0.0.1:6379/14` |
+| REDIS_URL | `redis://127.0.0.1:6384/14` |
 | ENVIRONMENT | `development` |
 
 A restricted test key needs reads for prices, portal configurations,
@@ -74,11 +76,12 @@ secret; `NEXT_PUBLIC_API_BASE=http://127.0.0.1:8014` and local-only CORS origins
 Clear email, SMS, MLS, R2 and ops-alert credentials; do not start Celery/ticker.
 Redis must be local database 14. Do not flush any other Redis database.
 
-Install/use the official Stripe CLI if unavailable. Log in to the dedicated
-sandbox, confirm its identity/mode, then forward only these events locally:
+Use the official Stripe CLI with `--api-key` supplied securely from the ignored
+file; do not use `stripe login`. Confirm the sandbox identity/mode before writes.
+The driver loads `$sandboxKey` without printing it; forward only these events:
 
 ```text
-stripe listen --events customer.subscription.created,customer.subscription.updated,customer.subscription.deleted --forward-to http://127.0.0.1:8014/v1/webhooks/stripe
+stripe listen --api-key "$sandboxKey" --events customer.subscription.created,customer.subscription.updated,customer.subscription.deleted --forward-to http://127.0.0.1:8014/v1/webhooks/stripe
 ```
 
 Do not use `--live`. Store the listener signing secret in the ignored sandbox
@@ -95,20 +98,20 @@ PaymentMethod tokens rather than raw card numbers. No real card or live key.
 
 | Scenario | Required result/evidence | Status |
 |---|---|---|
-| First Growth purchase | One customer, one session, one subscription. Redirect alone grants nothing; signed webhook/reconciliation sets starter and effective starter. | NOT RUN |
-| Retry before payment | Repeated clicks and concurrent requests reuse the same open session; one nonterminal journal row and one ongoing subscription at most. | NOT RUN |
-| Accepted response lost | Local-only response-drop proxy withholds one successful customer/session reply; retry uses the frozen operation/key and recovers that exact identity. Record identities privately and count invariants; fake-provider tests are not this proof. | NOT RUN |
-| Abandon/change selection | Open Growth session is confirmed expired before a new Plus session; no replacement on unknown expiry. | NOT RUN |
-| Existing subscriber clicks Upgrade | Opens the configured portal; creates neither a second Checkout Session nor a second subscription. | NOT RUN |
-| Incomplete first payment | Sandbox subscription requiring payment is bound to the local fixture; access is Free. Recover via its validated hosted invoice; no second subscription. | NOT RUN |
-| Growth to Plus | Portal uses the same subscription, invoices proration immediately; successful authoritative state yields pro/effective pro. | NOT RUN |
-| Plus to Growth | Portal schedules decrease; pro remains through the actual period boundary, then starter. Record provider period evidence and DB effective plan. | NOT RUN |
-| Cancel at period end | Access remains through the period, then Free; journal completed only for its linked subscription. | NOT RUN |
-| Re-subscribe after cancellation | New purchase is allowed only after the terminal linked subscription; old terminal callbacks cannot complete the new attempt. | NOT RUN |
-| Past-due recovery | Failed sandbox renewal anchors grace once; recovery restores paid access. Existing grace is never extended by duplicate events. | NOT RUN |
-| Webhook redelivery/order | Deliver duplicate and older signed sandbox subscription events; one durable receipt per event/mode and no entitlement regression. | NOT RUN |
-| Health concurrency | Concurrent local /health calls return while the sandbox provider call waits; record latency and HTTP statuses. | NOT RUN |
-| Isolation | Every provider object/event is test-mode, every account/operation stays in local DB; sponsored account still cannot checkout. | NOT RUN |
+| First Growth purchase | One customer, one session, one subscription. Redirect alone grants nothing; signed webhook/reconciliation sets starter and effective starter. | PASS on #341 candidate |
+| Retry before payment | Repeated clicks and concurrent requests reuse the same open session; one nonterminal journal row and one ongoing subscription at most. | PASS on #341 candidate |
+| Accepted response lost | Local-only response-drop proxy withholds one successful customer/session reply; retry uses the frozen operation/key and recovers that exact identity. Record identities privately and count invariants; fake-provider tests are not this proof. | PASS on #341 candidate |
+| Abandon/change selection | Open Growth session is confirmed expired before a new Plus session; no replacement on unknown expiry. | PASS on #341 candidate |
+| Existing subscriber clicks Upgrade | Opens the configured portal; creates neither a second Checkout Session nor a second subscription. | PASS on #341 candidate |
+| Incomplete first payment | Sandbox subscription requiring payment is bound to the local fixture; access is Free. Recover via its validated hosted invoice; no second subscription. | PASS on #341 candidate |
+| Growth to Plus | Portal uses the same subscription, invoices proration immediately; successful authoritative state yields pro/effective pro. | PASS on #341 candidate |
+| Plus to Growth | Portal schedules decrease; pro remains through the actual period boundary, then starter. Record provider period evidence and DB effective plan. | PASS on #341 candidate |
+| Cancel at period end | Access remains through the period, then Free; journal completed only for its linked subscription. | PASS on #341 candidate |
+| Re-subscribe after cancellation | New purchase is allowed only after the terminal linked subscription; old terminal callbacks cannot complete the new attempt. | PASS on #341 candidate |
+| Past-due recovery | Failed sandbox renewal anchors grace once; recovery restores paid access. Existing grace is never extended by duplicate events. | PASS on #341 candidate |
+| Webhook redelivery/order | Deliver duplicate and older signed sandbox subscription events; one durable receipt per event/mode and no entitlement regression. | PASS on #341 candidate |
+| Health concurrency | Concurrent local /health calls return while the sandbox provider call waits; record latency and HTTP statuses. | PASS on #341 candidate |
+| Isolation | Every provider object/event is test-mode, every account/operation stays in local DB; sponsored account still cannot checkout. | PASS on #341 candidate |
 
 Use Stripe test clocks for provider period boundaries where supported. A Stripe
 clock does **not** change PostgreSQL `now()`: pair a clocked provider proof with

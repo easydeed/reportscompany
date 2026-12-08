@@ -10,7 +10,7 @@ def config():
     return {'STRIPE_SECRET_KEY': 'rk_test_fixture',
             'DATABASE_URL': 'postgresql://postgres@127.0.0.1:55475/lr014_acceptance_20261203',
             'WEB_BASE': 'http://127.0.0.1:3014', 'ENVIRONMENT': 'development',
-            'REDIS_URL': 'redis://127.0.0.1:6379/14',
+            'REDIS_URL': 'redis://127.0.0.1:6384/14',
             'STRIPE_PRICE_GROWTH_MONTH': 'price_growth',
             'STRIPE_PRICE_GROWTH_PLUS_MONTH': 'price_plus',
             'STRIPE_PORTAL_CONFIGURATION_ID': 'bpc_sandbox',
