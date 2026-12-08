@@ -1,0 +1,418 @@
+{
+  "run_date": "2026-12-08",
+  "sandbox": "trendyreports-acceptance",
+  "stripe_cli": "1.56.1",
+  "stripe_api_version": "2025-10-29.clover",
+  "local_redis_version": "8.0.5",
+  "local_redis_port": 6384,
+  "postgresql_major": 17,
+  "node": "22.23.5",
+  "production_baseline": "d8b12c928ecad98d8461aad36fd181544384e936",
+  "candidate_api_commit": "3934be148251fb4e44c5cfce364d1f61365f9716",
+  "production_changed": false,
+  "live_payment_tests": false,
+  "acceptance_rows_passed": 14,
+  "acceptance_rows_total": 14,
+  "scenarios": [
+    {
+      "name": "First Growth purchase",
+      "status": "PASS on candidate",
+      "observations": {
+        "first_growth_purchase": {
+          "status": "PASS",
+          "detail": {
+            "hosted_browser_test_card": true,
+            "invoice": "paid",
+            "provider_status": "active",
+            "effective": "starter",
+            "attempts": {
+              "complete": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Retry before payment",
+      "status": "PASS on candidate",
+      "observations": {
+        "retry_before_payment": "PASS",
+        "redirect_does_not_grant_access": "PASS"
+      }
+    },
+    {
+      "name": "Accepted response lost",
+      "status": "PASS on candidate",
+      "observations": {
+        "lost_customer_accepted_response_recovery": {
+          "status": "PASS",
+          "detail": {
+            "first_http": 503,
+            "retry_http": 200,
+            "real_customers": 1,
+            "real_open_sessions": 1,
+            "durable_attempts": 1
+          }
+        },
+        "lost_session_accepted_response_recovery": {
+          "status": "PASS",
+          "detail": {
+            "first_http": 503,
+            "retry_http": 200,
+            "real_customers": 1,
+            "real_open_sessions": 1,
+            "durable_attempts": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "Abandon/change selection",
+      "status": "PASS on candidate",
+      "observations": {
+        "abandon_change_selection": {
+          "status": "PASS",
+          "detail": {
+            "old_session": "expired",
+            "new_open_sessions": 1,
+            "attempts": {
+              "expired": 1,
+              "open": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Existing subscriber clicks Upgrade",
+      "status": "PASS on candidate",
+      "observations": {
+        "existing_subscriber_checkout_to_portal": {
+          "status": "PASS",
+          "detail": {
+            "subscription_count": 1,
+            "open_checkout_sessions": 0,
+            "target": "validated portal"
+          }
+        }
+      }
+    },
+    {
+      "name": "Incomplete first payment and recovery",
+      "status": "PASS on candidate",
+      "observations": {
+        "incomplete_first_payment": {
+          "status": "PASS",
+          "detail": {
+            "effective": "free",
+            "recovery_target": "bound hosted invoice",
+            "new_checkout_created": false
+          }
+        },
+        "incomplete_payment_recovery": {
+          "status": "PASS",
+          "detail": {
+            "invoice": "paid in sandbox",
+            "billing_status": "active",
+            "effective": "starter",
+            "subscription_count": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "Growth to Growth Plus",
+      "status": "PASS on candidate",
+      "observations": {
+        "portal_immediate_prorated_upgrade": {
+          "status": "PASS",
+          "detail": {
+            "hosted_portal_UI": true,
+            "invoice": "paid",
+            "proration_amount_cents": 1000,
+            "provider_price": "Growth Plus",
+            "effective": "pro",
+            "same_subscription": true
+          }
+        }
+      }
+    },
+    {
+      "name": "Growth Plus to Growth at period end",
+      "status": "PASS on candidate",
+      "observations": {
+        "portal_period_end_downgrade_scheduled": {
+          "status": "PASS",
+          "detail": {
+            "hosted_portal_UI": true,
+            "effective_before_boundary": "pro",
+            "phase_prices": [
+              "Growth Plus",
+              "Growth"
+            ],
+            "same_subscription": true
+          }
+        },
+        "period_end_downgrade_boundary": {
+          "status": "PASS",
+          "detail": {
+            "real_test_clock": true,
+            "before": "pro",
+            "after": "starter",
+            "same_subscription": true,
+            "provider_time_not_future_to_app": true
+          }
+        }
+      }
+    },
+    {
+      "name": "Cancel at period end",
+      "status": "PASS on candidate",
+      "observations": {
+        "portal_period_end_cancellation": {
+          "status": "PASS",
+          "detail": {
+            "hosted_portal_UI": true,
+            "modern_cancel_at": true,
+            "legacy_boolean": false,
+            "provider_status": "active",
+            "effective_until_boundary": "pro",
+            "persisted_target": "free",
+            "cutoff_matches_Stripe": true,
+            "verified_on_candidate": "3934be148251fb4e44c5cfce364d1f61365f9716"
+          }
+        },
+        "period_end_cancellation_terminal": {
+          "status": "PASS",
+          "detail": {
+            "real_test_clock_terminal": "canceled",
+            "effective_after_elapsed_boundary": "free",
+            "method": "past-anchored provider clock; future-dated retention is separate hosted portal case"
+          }
+        }
+      }
+    },
+    {
+      "name": "Re-subscribe after cancellation",
+      "status": "PASS on candidate",
+      "observations": {
+        "old_terminal_callback_preserves_new_purchase": {
+          "status": "PASS",
+          "detail": {
+            "old_provider_subscription": "canceled",
+            "new_checkout": "open",
+            "attempts_after_delayed_original_callback": {
+              "open": 1
+            },
+            "original_real_event": true
+          }
+        },
+        "resubscribe_after_terminal_cancellation": {
+          "status": "PASS",
+          "detail": {
+            "hosted_test_card": true,
+            "old_subscription": "canceled",
+            "new_subscription": "active",
+            "ongoing_subscriptions": 1,
+            "effective": "starter",
+            "cutoff_cleared": true,
+            "new_purchase_journal": "complete"
+          }
+        }
+      }
+    },
+    {
+      "name": "Past-due grace and recovery",
+      "status": "PASS on candidate",
+      "observations": {
+        "past_due_provider_transition": {
+          "status": "PASS",
+          "detail": {
+            "real_clocked_failed_renewal": true,
+            "billing_status": "past_due",
+            "effective": "starter",
+            "invoice_anchor_before_app_now": true
+          }
+        },
+        "seven_day_grace_expiry": {
+          "status": "PASS",
+          "detail": {
+            "effective_after_7_days": "free",
+            "repeat_authoritative_observation_extended_grace": false,
+            "time_method": "aged only local synthetic fixture timestamp; real provider stays past_due"
+          }
+        },
+        "past_due_payment_recovery": {
+          "status": "PASS",
+          "detail": {
+            "real_test_invoice": "paid",
+            "effective": "starter",
+            "billing_status": "active"
+          }
+        }
+      }
+    },
+    {
+      "name": "Webhook redelivery/order",
+      "status": "PASS on candidate",
+      "observations": {
+        "webhook_out_of_order_and_duplicate": {
+          "status": "PASS",
+          "detail": {
+            "original_real_event_held_before_processing": true,
+            "newer_state": "pro",
+            "older_result": "ignored/superseded",
+            "duplicate_receipt_rows": 1,
+            "cursor_and_effective_plan_unchanged": true
+          }
+        }
+      }
+    },
+    {
+      "name": "Health concurrency",
+      "status": "PASS on candidate",
+      "observations": {
+        "health_during_provider_wait": {
+          "status": "PASS",
+          "detail": {
+            "http": 200,
+            "seconds": 0.782,
+            "billing_request_still_pending": true
+          }
+        }
+      }
+    },
+    {
+      "name": "Isolation and sponsored gate",
+      "status": "PASS on candidate",
+      "observations": {
+        "sandbox_isolation_and_final_inventory": {
+          "status": "PASS",
+          "detail": {
+            "customers": 10,
+            "subscriptions": 8,
+            "subscription_statuses": {
+              "past_due": 1,
+              "canceled": 2,
+              "active": 5
+            },
+            "checkout_sessions": 6,
+            "checkout_statuses": {
+              "open": 3,
+              "expired": 1,
+              "complete": 2
+            },
+            "customers_with_duplicate_ongoing_subscriptions": 0,
+            "customers_with_multiple_open_checkouts": 0,
+            "live_objects": 0,
+            "receipt_states": [
+              [
+                "ignored",
+                "superseded",
+                1
+              ],
+              [
+                "processed",
+                null,
+                25
+              ],
+              [
+                "quarantined",
+                "past_due_anchor_future",
+                1
+              ]
+            ]
+          }
+        },
+        "billing_tenant_isolation": {
+          "status": "PASS",
+          "detail": {
+            "foreign_customer_query_http": 400,
+            "foreign_portal_created": false
+          }
+        },
+        "sponsored_gate": {
+          "status": "PASS",
+          "detail": {
+            "http": 403,
+            "customer_created": false
+          }
+        }
+      }
+    }
+  ],
+  "deliberate_negative_case": {
+    "status": "PASS",
+    "detail": {
+      "deliberate_negative_case": true,
+      "reason": "past_due_anchor_future",
+      "effective": "free",
+      "note": "provider clock was ahead of app/database; no grace granted from a future invoice"
+    }
+  },
+  "inventory": {
+    "customers": 10,
+    "subscriptions": 8,
+    "subscription_statuses": {
+      "past_due": 1,
+      "canceled": 2,
+      "active": 5
+    },
+    "checkout_sessions": 6,
+    "checkout_statuses": {
+      "open": 3,
+      "expired": 1,
+      "complete": 2
+    },
+    "customers_with_duplicate_ongoing_subscriptions": 0,
+    "customers_with_multiple_open_checkouts": 0,
+    "live_objects": 0,
+    "receipt_states": [
+      [
+        "ignored",
+        "superseded",
+        1
+      ],
+      [
+        "processed",
+        null,
+        25
+      ],
+      [
+        "quarantined",
+        "past_due_anchor_future",
+        1
+      ]
+    ]
+  },
+  "known_limitations": [
+    "Main still requires PR #341 before these candidate results apply.",
+    "Time boundaries use real provider test clocks plus clearly identified local fixture aging / PostgreSQL boundary regression tests.",
+    "Read-only preflight does not itself execute payment acceptance.",
+    "Local full billing sweep had 195 passes and one DB ConnectionTimeout; isolated rerun of that case and six new regressions passed 7/7."
+  ],
+  "cleanup": {
+    "api_stopped": true,
+    "web_stopped": true,
+    "listener_stop_verified_by_owned_process_cleanup": true,
+    "dedicated_redis_stopped": true,
+    "credential_file_deleted": true,
+    "private_runtime_captures_deleted": true
+  },
+  "sandbox_key_revocation": "Jerry should revoke this ephemeral sandbox key after the run.",
+  "completed_at_utc": "2026-12-08T20:28:19.775880+00:00",
+  "sandbox_configuration_only": {
+    "STRIPE_PRICE_GROWTH_MONTH": "price_1UkUDqB4DfBOyydBmMb913aH",
+    "STRIPE_PRICE_GROWTH_PLUS_MONTH": "price_1UkUDsB4DfBOyydB96q8GJjf",
+    "STRIPE_PORTAL_CONFIGURATION_ID": "bpc_1UkUDtB4DfBOyydBXFkMkuPR",
+    "livemode": false
+  },
+  "candidate_ci": {
+    "head": "3934be148251fb4e44c5cfce364d1f61365f9716",
+    "release_gate": "SUCCESS",
+    "backend_passed": 5008,
+    "backend_skipped": 33,
+    "backend_xfailed": 15,
+    "run_url": "https://github.com/easydeed/reportscompany/actions/runs/48152225862"
+  }
+}
