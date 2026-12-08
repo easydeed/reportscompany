@@ -19,6 +19,7 @@ import sys
 
 from .reports import require_account_id
 from ..db import db_conn
+from .. import vendor_endpoints
 from ..verification import block_unverified_send
 from ..services.affiliates import verify_affiliate_account
 from ..services.brand_resolver import resolve_brand
@@ -123,7 +124,7 @@ PDFSHIFT_URL = "https://api.pdfshift.io/v3/convert/pdf"
 
 # SendGrid configuration (optional - for test emails)
 SENDGRID_API_KEY = os.getenv("SENDGRID_API_KEY", "")
-SENDGRID_API_URL = "https://api.sendgrid.com/v3/mail/send"
+SENDGRID_API_URL = vendor_endpoints.sendgrid_send_url()  # LR-026: loopback double only under ENVIRONMENT=e2e
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "reports@trendyreports.io")
 DEFAULT_FROM_NAME = os.getenv("DEFAULT_FROM_NAME", "TrendyReports")
 

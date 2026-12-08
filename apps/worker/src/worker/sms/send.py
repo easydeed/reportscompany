@@ -6,6 +6,8 @@ import logging
 from twilio.rest import Client
 from twilio.base.exceptions import TwilioRestException
 
+from .. import vendor_endpoints
+
 logger = logging.getLogger(__name__)
 
 # Twilio credentials from environment
@@ -19,7 +21,11 @@ def get_twilio_client() -> Client | None:
     if not all([TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_PHONE_NUMBER]):
         logger.warning("Twilio credentials not configured")
         return None
-    return Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+    if vendor_endpoints.override("TWILIO_API_BASE") is None:
+        return Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+    # LR-026: ENVIRONMENT=e2e only; every request goes to the loopback double.
+    return Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN,
+                  http_client=vendor_endpoints.twilio_http_client_class()())
 
 
 def send_sms(

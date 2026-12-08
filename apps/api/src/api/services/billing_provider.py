@@ -7,6 +7,7 @@ import stripe
 from ..config.billing import STRIPE_SECRET_KEY
 from .billing_envelope import normalize_verified_event, expected_live_mode, _epoch
 from .billing_network import configure
+from .. import vendor_endpoints
 
 PROVIDER_SECONDS = 6
 
@@ -19,8 +20,11 @@ async def bounded_client(seconds=PROVIDER_SECONDS):
     try:
         async with asyncio.timeout(max(0, seconds)):
             await configure(transport)
+            # LR-026: a loopback Stripe double, honoured only under ENVIRONMENT=e2e.
+            base = vendor_endpoints.override('STRIPE_API_BASE')
             client = stripe.StripeClient(STRIPE_SECRET_KEY, stripe_version='2025-10-29.clover',
-                                         max_network_retries=0, http_client=transport)
+                                         max_network_retries=0, http_client=transport,
+                                         **({'base_addresses': {'api': base}} if base else {}))
             yield client
     finally:
         await transport.close_async()

@@ -26,6 +26,10 @@ from . import theme_registry
 from . import scheduled_runs
 from . import ops_heartbeat
 from . import ops_monitor
+from . import vendor_endpoints
+
+# LR-026: refuse any vendor override before the process does any work.
+vendor_endpoints.validate_at_startup()
 
 # Create a separate Celery instance for ticker (no result backend needed)
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")

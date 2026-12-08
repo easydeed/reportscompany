@@ -6,10 +6,12 @@ import httpx
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Union
 
+from ... import vendor_endpoints
+
 logger = logging.getLogger(__name__)
 
 SENDGRID_API_KEY = os.getenv("SENDGRID_API_KEY", "")
-SENDGRID_API_URL = "https://api.sendgrid.com/v3/mail/send"
+SENDGRID_API_URL = vendor_endpoints.sendgrid_send_url()  # LR-026: loopback double only under ENVIRONMENT=e2e
 DEFAULT_FROM_NAME = os.getenv("DEFAULT_FROM_NAME", "Market Reports")
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "reports@example.com")
 

@@ -27,6 +27,17 @@ defaults to `production` as a fail-safe, so a deploy that omits it is safe —
 but set it explicitly, and set it to `development` **only** in local and staging.
 It was absent from this template entirely until now.
 
+`/v1/auth/seed-dev` is narrower: it opens only when `ENVIRONMENT` is exactly
+`development` or `test` (LR-026). `e2e`, `staging` and any misspelling get 404.
+
+**Vendor overrides are for the isolated e2e stack only (LR-026). Never set them
+on a deployed service.** `SENDGRID_API_URL`, `TWILIO_API_BASE` and
+`STRIPE_API_BASE` point a vendor at a local double. They are honoured only when
+`ENVIRONMENT` is exactly `e2e`, and only as `http://127.0.0.1:<port>` or
+`http://localhost:<port>`. Set under any other `ENVIRONMENT`, or to any other
+value, they stop the API at startup with an error naming the variable. Left
+unset or empty, the real vendor is used.
+
 `ALLOWED_ORIGINS` must be a JSON array, quotes included.
 
 ### Unsubscribe endpoint
