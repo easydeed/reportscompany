@@ -70,3 +70,7 @@ _measure_contrast_by_pixel.js
 # for a before/after run. Regenerated in minutes and large; the comparison is
 # the artefact worth keeping, not the run.
 .render/
+
+# Playwright (LR-026)
+playwright-report/
+test-results/
