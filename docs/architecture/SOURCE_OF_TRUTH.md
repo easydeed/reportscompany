@@ -175,7 +175,6 @@ Standalone Next.js preview apps for developing report layouts, schedule builders
 | Backend tests | `backend-tests.yml` | Reusable/manual; selected by Release checks for `.github/workflows/**`, `.node-version`, `.npmrc`, `.nvmrc`, `.python-version`, `apps/api/**`, `apps/web/**`, `apps/worker/**`, `db/**`, `docker-compose.yml`, `docs/**`, `libs/shared/**`, `package-lock.json`, `package.json`, `packages/**`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `pytest.ini`, `scripts/**`, `scripts/release_gate.py`, `tests/**`, `tests/test_release_gate.py`, `tools/**`. |
 | Frontend tests | `frontend-tests.yml` | Reusable/manual; selected by Release checks for `.github/workflows/**`, `.node-version`, `.npmrc`, `.nvmrc`, `apps/web/**`, `e2e/**`, `package-lock.json`, `package.json`, `packages/**`, `playwright.config.ts`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `scripts/release_gate.py`, `tests/test_release_gate.py`. |
 | E2E network fence | `e2e-fence.yml` | PR touching `scripts/e2e/**` or its own file `.github/workflows/e2e-fence.yml`, or manual. **Advisory, not in the Release gate.** Proves on a GitHub-hosted runner that LR-026's isolated namespace (scripts/e2e/netns.py) lets nothing out and keeps loopback working, then that the whole isolated stack (its own PostgreSQL 17 and Redis, vendor doubles, API, worker, ticker, production web build) comes up inside it and passes a smoke. |
-| E2E tests | `e2e.yml` | **manual only** (workflow_dispatch); automatic isolated journeys remain LR-026. |
 
 > **THIS TABLE WAS WRONG ON EVERY ROW, ALL IN THE SAME DIRECTION: claiming coverage that does
 > not exist.** Corrected over 2026-09-30 and 2026-10-01.
@@ -196,7 +195,7 @@ Standalone Next.js preview apps for developing report layouts, schedule builders
 > are D-089's shape — *a job you can edit without triggering the job* — one file and one
 > directory over.
 >
-> **Current LR-002 arrangement:** the path lists above are effective selections from scripts/release_gate.py. Unknown executable/configuration changes run both suites; incomplete history runs both. The reusable jobs have no top-level path filters; one unfiltered final gate prevents a skipped-workflow deadlock. E2E path selection triggers frontend tests, not the manual Playwright journeys.
+> **Current LR-002 arrangement:** the path lists above are effective selections from scripts/release_gate.py. Unknown executable/configuration changes run both suites; incomplete history runs both. The reusable jobs have no top-level path filters; one unfiltered final gate prevents a skipped-workflow deadlock. E2E path selection triggers frontend tests. The old manual `e2e` workflow and its production-pointed specs were deleted in LR-026 PR 1; the isolated customer journeys arrive through LR-026 and run against a loopback-only stack.
 
 ---
 
@@ -424,9 +423,6 @@ pytest tests/ -v
 
 # Advisory, PR touching scripts/e2e/** (LR-026). Not part of the Release gate.
 .github/workflows/e2e-fence.yml        # proves the e2e network namespace and isolated stack on the runner
-
-# Manual only (workflow_dispatch). Does NOT run on PR or push.
-.github/workflows/e2e.yml              # disabled D-045
 ```
 
 ### API Smoke Tests
