@@ -77,10 +77,15 @@ jobs:
       - name: Install Poetry
         run: pipx install poetry
 
+      # pnpm with the frozen lockfile, exactly as Vercel and frontend-tests.yml install
+      # the web app. `npm ci` reads package-lock.json, which has drifted (Recharts
+      # 3.10.1 against pnpm's 3.3.0) and does not build.
+      - uses: pnpm/action-setup@v4
+
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          cache: npm
+          node-version-file: .nvmrc
+          cache: pnpm
 
       # Binaries only. The packages' own services are stopped: the stack starts its
       # own instances inside the namespace and never connects to these.
@@ -94,7 +99,7 @@ jobs:
           "$E2E_PG_BIN/postgres" --version
 
       - name: Install node dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       # Same shared-venv pattern as backend-tests.yml (D-357: one package at a time).
       - name: Install API and worker dependencies
@@ -104,8 +109,9 @@ jobs:
           (cd apps/worker && VIRTUAL_ENV="$GITHUB_WORKSPACE/.venv" POETRY_VIRTUALENVS_CREATE=false \
             POETRY_INSTALLER_PARALLEL=false poetry install --no-root)
 
+      # The worker renders PDFs with the Python Playwright in its own lock.
       - name: Install Chromium for the worker's PDF engine
-        run: npx playwright install --with-deps chromium
+        run: .venv/bin/python -m playwright install --with-deps chromium
 
       # Outside the namespace: the build may fetch fonts.
       - name: Build the web app for the stack's API origin

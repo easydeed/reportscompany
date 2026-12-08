@@ -48,6 +48,10 @@ API = f"http://127.0.0.1:{API_PORT}"
 WEB = f"http://127.0.0.1:{WEB_PORT}"
 VENDORS = f"http://127.0.0.1:{VENDORS_PORT}"
 BUILD_STAMP = ROOT / "apps" / "web" / ".next" / "e2e-api-base"
+# pnpm links `next` into the web package, not the root.
+NEXT = next((p for p in (ROOT / "apps" / "web" / "node_modules" / ".bin" / "next",
+                         ROOT / "node_modules" / ".bin" / "next") if p.exists()),
+            ROOT / "apps" / "web" / "node_modules" / ".bin" / "next")
 READY_TIMEOUT_S = 240
 
 
@@ -77,7 +81,7 @@ def cmd_build(args):
     env = {k: v for k, v in os.environ.items()}
     env.update(NEXT_PUBLIC_API_BASE=API, NEXT_TELEMETRY_DISABLED="1")
     log(f"next build with NEXT_PUBLIC_API_BASE={API}")
-    subprocess.run([str(ROOT / "node_modules" / ".bin" / "next"), "build"], cwd=ROOT / "apps" / "web",
+    subprocess.run([str(NEXT), "build"], cwd=ROOT / "apps" / "web",
                    env=env, check=True)
     BUILD_STAMP.write_text(API)
 
@@ -202,7 +206,7 @@ class Stack:
                               "--concurrency=2", "--without-gossip", "--without-mingle"], self.env(),
                    cwd=ROOT / "apps" / "worker")
         self.spawn("ticker", [sys.executable, "-m", "worker.schedules_tick"], self.env(), cwd=ROOT / "apps" / "worker")
-        web = self.spawn("web", [str(ROOT / "node_modules" / ".bin" / "next"), "start", "-H", "127.0.0.1",
+        web = self.spawn("web", [str(NEXT), "start", "-H", "127.0.0.1",
                                  "-p", str(WEB_PORT)], self.env(PORT=str(WEB_PORT)), cwd=ROOT / "apps" / "web")
         self.wait_port(API_PORT, "api", api, timeout=90)
         self.wait_port(WEB_PORT, "web", web, timeout=90)
