@@ -3,6 +3,11 @@ import ssl
 from celery import Celery, signals
 from celery.schedules import crontab
 
+from . import vendor_endpoints
+
+# LR-026: refuse any vendor override before the process does any work.
+vendor_endpoints.validate_at_startup()
+
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 CELERY_RESULT_URL = os.getenv("CELERY_RESULT_URL", REDIS_URL)
 

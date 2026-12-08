@@ -199,11 +199,15 @@ class SeedIn(BaseModel):
     password: str
     name: str = "Demo User"
 
+SEED_DEV_ENVIRONMENTS = ("development", "test")
+
+
 @router.post("/auth/seed-dev", status_code=status.HTTP_201_CREATED)
 def seed_dev(body: SeedIn):
-    # S2 — Hide this endpoint entirely in production. Returning 404 (rather
-    # than 403) so production probes can't even confirm the route exists.
-    if settings.ENVIRONMENT == "production":
+    # S2 — Hidden unless ENVIRONMENT is explicitly a local one. An allowlist
+    # (LR-026): e2e, staging and any misspelling stay closed. Returning 404
+    # (rather than 403) so probes can't even confirm the route exists.
+    if settings.ENVIRONMENT not in SEED_DEV_ENVIRONMENTS:
         raise HTTPException(status_code=404, detail="Not Found")
     with psycopg.connect(settings.DATABASE_URL, autocommit=True) as conn:
         with conn.cursor() as cur:

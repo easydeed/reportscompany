@@ -8,7 +8,8 @@ class Settings(BaseSettings):
     # S2 — Environment gate for dev/seed endpoints. Defaults to "production"
     # so any deploy that forgets to set ENVIRONMENT is treated as production
     # (fail-safe). Set ENVIRONMENT=development locally or in staging to
-    # enable dev-only routes (/v1/auth/seed-dev, /dev-files/*, etc.).
+    # enable dev-only routes (/dev-files/*, etc.). /v1/auth/seed-dev opens
+    # only for exactly development or test (LR-026).
     ENVIRONMENT: str = "production"
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/market_reports"
     REDIS_URL: str = "redis://localhost:6379/0"

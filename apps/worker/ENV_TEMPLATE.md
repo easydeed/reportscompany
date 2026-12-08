@@ -197,3 +197,13 @@ SIMPLYRETS_ALLOW_SORT=...         # query_builders.py
 
 **Not on this list, deliberately:** `UNSUBSCRIBE_SECRET`, `R2_ENDPOINT`,
 `PDF_API_URL`, `PDF_API_KEY`. Nothing in the worker reads any of them.
+
+## Never on a deployed service: e2e vendor overrides (LR-026)
+
+`SENDGRID_API_URL` and `TWILIO_API_BASE` (plus `STRIPE_API_BASE`, which only the
+API uses) point a vendor at a local double in the isolated e2e stack. The
+worker, the consumer bridge and the ticker honour them only when `ENVIRONMENT`
+is exactly `e2e`, and only as `http://127.0.0.1:<port>` or
+`http://localhost:<port>`. Set under any other `ENVIRONMENT`, or to any other
+value, they stop the process at startup with an error naming the variable. Left
+unset or empty, the real vendor is used.

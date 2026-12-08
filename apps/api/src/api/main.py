@@ -5,6 +5,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .settings import settings
+from . import vendor_endpoints
+
+# LR-026: refuse any vendor override before a single route is imported or served.
+vendor_endpoints.validate_at_startup()
+
 from .middleware.authn import AuthContextMiddleware, RateLimitMiddleware
 from .routes.health import router as health_router
 from .routes.ready import router as ready_router
