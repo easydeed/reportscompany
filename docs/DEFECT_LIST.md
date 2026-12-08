@@ -64,14 +64,14 @@ Every defect carries its own `**Status:**` line. **That line is the source of tr
 | State | Count | Meaning |
 |---|---|---|
 | `recorded` | 85 | Observed, not yet triaged |
-| `open` | 78 | Real, unfixed |
+| `open` | 79 | Real, unfixed |
 | `fixed` | 230 | Corrected in code, with the branch or PR named on the entry |
 | `closed-not-live` | 12 | Not occurring in production, with the evidence named on the entry |
 | `duplicate` | 1 | The same defect as an earlier entry, which carries the work. Kept as a pointer, never deleted |
 | `accepted` | 2 | The owner decided the behaviour stands as it is, with the decision and its date named on the entry |
-| **Total** | **408** | D-001 … D-404 and D-406 … D-409; D-405 is reserved on [#316](https://github.com/easydeed/reportscompany/pull/316); no duplicate IDs |
+| **Total** | **409** | D-001 … D-404 and D-406 … D-410; D-405 is reserved on [#316](https://github.com/easydeed/reportscompany/pull/316); no duplicate IDs |
 
-**Open by severity:** BROKEN 12 · WRONG 39 · FRAGILE 27 · ROUGH 0. (Sums to 78, the open total.)
+**Open by severity:** BROKEN 13 · WRONG 39 · FRAGILE 27 · ROUGH 0. (Sums to 79, the open total.)
 
 > **THIS TABLE WENT STALE AND NOTHING NOTICED — including the sweep that was about exactly that.**
 > On 2026-09-23 it read `open 33 · fixed 53 · Total 91`, with a severity line summing to 34 against
@@ -16567,6 +16567,19 @@ The API's second customer sender, `apps/api/src/api/services/twilio_sms.py:84`, 
 **Required fix:** introduce bounded, race-safe recovery/terminal bookkeeping for genuinely abandoned manual work, accounting for the actual manual execution/queue/lease model before choosing a cutoff. Release the failed report's allowance through truthful terminal status. Preserve live and completed work, scheduled recovery and uncertain-send holds; do not blindly resend a report or treat an age-only alert as proof of a dead owner.
 
 **Acceptance:** real PostgreSQL and worker-lifecycle tests prove a killed manual run is eventually closed and excluded from both API and worker usage, with no resend. Live/queued work, completed reports and scheduled/held runs are unchanged; concurrent completion and repeated sweeps are safe. No production row updates or provider sends are authorized by this filing.
+
+### D-410 — Retired platform-admin bootstrap credential remains in migration history
+
+**Severity:** BROKEN
+**Status:** `open` — historical credential / bootstrap follow-up, filed December 8. Jerry has rotated the production password; the retired credential is now dead there. This is not an active production-password incident.
+
+**Evidence:** `db/migrations/0026_platform_admin.sql:75` and `:94` contain a literal bootstrap password in both admin creation and existing-user password reset paths. The material is retained in the public repository's current migration and git history. The value, hash and account identity are deliberately not repeated here. After Jerry's rotation, Codex's December 8 read-only production comparison returned **NO MATCH**, and verified that the password-change marker is set. No authentication attempt or production write was made for that check.
+
+**Impact:** rotation mitigates the observed production exposure; the old value must never be treated as a usable credential again. Fresh bootstrap or an improper manual rerun of this migration can reintroduce the predictable admin password. Git-history exposure is not undone by editing today's file, and deleting history alone cannot make previously copied credentials safe.
+
+**Required follow-up:** separately review removing the fixed-password creation/reset behavior from the current bootstrap path and providing secure operator-controlled admin provisioning. Decide any history-redaction work explicitly, with coordination for clones and open branches. Do not rerun 0026 on production or rewrite its recorded migration checksum to remediate this entry; no history rewrite, migration edit or production change is authorized by this filing.
+
+**Acceptance:** a fresh disposable bootstrap cannot create or reset an admin to the retired known value; an existing admin's credentials are preserved by the replacement provisioning path; credential scanning prevents new fixed admin secrets. Record the history-handling decision separately. Production rotation is already verified and must not be confused with completion of the residual bootstrap/history work.
 
 ## PROBE RETURNED — 2026-09-30, production credentials, read only
 
