@@ -1,0 +1,12 @@
+{
+  "fixtureOnly": true,
+  "sandbox": true,
+  "backendCandidate": "3934be148251fb4e44c5cfce364d1f61365f9716",
+  "frontendBase": "d8b12c928ecad98d8461aad36fd181544384e936",
+  "widths": [
+    390,
+    1440
+  ],
+  "actualApiPlan": "pro",
+  "noProductionRequests": true
+}

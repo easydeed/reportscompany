@@ -51,7 +51,8 @@ def configuration(budget, live, catalog):
         price = call(budget, 'prices', 'retrieve', ident=expected)
         product = validate_price(price, expected, live, 1900 if slug == 'starter' else 2900)
         products.setdefault(product, set()).add(expected)
-    config = call(budget, 'billing_portal.configurations', 'retrieve', ident=ident)
+    config = call(budget, 'billing_portal.configurations', 'retrieve',
+                  {'expand': ['features.subscription_update.products']}, ident=ident)
     validate_portal(config, ident, live, products)
     return ident
 
