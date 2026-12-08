@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 import httpx
 import stripe
 from ..config.billing import STRIPE_SECRET_KEY
-from .billing_envelope import normalize_verified_event, expected_live_mode
+from .billing_envelope import normalize_verified_event, expected_live_mode, _epoch
 from .billing_network import configure
 from .. import vendor_endpoints
 
@@ -98,5 +98,12 @@ def choose_snapshot(inventory, e, current_subscription):
     cancel = obj.get('cancel_at_period_end', False)
     if type(cancel) is not bool or (cancel and not result['period_end']):
         return result, 'period_shape_unsupported'
+    # The modern portal can set cancel_at to the item boundary while leaving
+    # the legacy boolean false. Persist that same approved period-end cutoff.
+    if not terminal and obj.get('cancel_at') is not None:
+        at = _epoch(obj['cancel_at'])
+        if at is None or at != result['period_end']:
+            return result, 'period_shape_unsupported'
+        cancel = True
     result['cancel_at_period_end'] = cancel
     return result, None
