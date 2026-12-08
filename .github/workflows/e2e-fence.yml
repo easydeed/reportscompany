@@ -1,0 +1,58 @@
+name: E2E network fence
+# LR-026 §3.1, proven on a GitHub-hosted runner before anything depends on it (Codex,
+# #339 §10.4). The customer-journey stack will run entirely inside scripts/e2e/netns.py:
+# a network namespace where only loopback exists. This job proves, on the real runner,
+# that inside it DNS, raw TCP, urllib, a proxy-ignoring httpx client, LR-014's pinned
+# Stripe transport and the browser all fail to leave, while loopback still works.
+# Advisory: not part of the Release gate. LR-026's e2e workflow takes this over later.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/e2e-fence.yml"
+      - "scripts/e2e/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Everything is installed OUTSIDE the namespace: inside it there is no network.
+      # Versions match apps/api/poetry.lock and apps/worker/poetry.lock.
+      - name: Install fence-check dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/fence"
+          "$RUNNER_TEMP/fence/bin/pip" install --quiet pytest==8.4.2 httpx==0.27.2 httpcore==1.0.9 \
+            stripe==10.12.0 dnspython==2.8.0 playwright==1.55.0
+          "$RUNNER_TEMP/fence/bin/python" -m playwright install --with-deps chromium
+
+      # Control: the runner itself does have a network, so a green fence below is the
+      # namespace working, not a runner that could reach nothing anyway.
+      - name: Control - the runner can reach the internet outside the namespace
+        run: |
+          "$RUNNER_TEMP/fence/bin/python" -c "import socket; socket.getaddrinfo('api.stripe.com', 443); print('host DNS ok')"
+          "$RUNNER_TEMP/fence/bin/python" -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=5).close(); print('host TCP ok')"
+
+      - name: Fence checks inside the isolated namespace (unprivileged)
+        run: |
+          sudo -E "$RUNNER_TEMP/fence/bin/python" scripts/e2e/netns.py --user "$USER" -- \
+            "$RUNNER_TEMP/fence/bin/python" -m pytest -v -p no:cacheprovider \
+            -c /dev/null --rootdir scripts/e2e scripts/e2e/fence_checks.py
+
+      - name: The launcher refuses when it cannot isolate
+        run: |
+          set +e
+          "$RUNNER_TEMP/fence/bin/python" scripts/e2e/netns.py --user "$USER" -- true
+          test $? -eq 2 || { echo "netns.py ran without root instead of refusing"; exit 1; }
+          sudo -E "$RUNNER_TEMP/fence/bin/python" scripts/e2e/netns.py --user root -- true
+          test $? -eq 2 || { echo "netns.py ran the workload as root instead of refusing"; exit 1; }
+          echo "refusals OK"
