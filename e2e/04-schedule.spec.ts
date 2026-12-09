@@ -39,6 +39,9 @@ test("J4: a schedule runs on the ticker and sends exactly one email; the plan li
   await page.getByRole("option", { name: new RegExp(`^${AREA}`) }).first().click();
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("heading", { name: "When should it go out?" })).toBeVisible();
+  // The name box shows a suggested name as placeholder only; Create stays disabled
+  // until a name is typed (filed in PR 4).
+  await page.getByRole("textbox", { name: "Name" }).fill(`Weekly ${AREA} J4`);
   const to = page.getByPlaceholder("Type an email address and press Enter");
   await to.fill(recipient);
   await to.press("Enter");
