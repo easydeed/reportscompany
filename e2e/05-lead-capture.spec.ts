@@ -179,40 +179,18 @@ test("J5 /cma: the box is required; a text request sends one text with the repor
   const [text] = await inbox(request, { vendor: "twilio", to: e164(phone), count: 1, timeoutMs: 120_000 });
   expect(text.body ?? "").toMatch(/https?:\/\//);
   const leads = await cmaLeads(request, CMA_WITH_CREDITS);
-  expect(leads.filter((l) => l.phone === e164(phone) || l.phone === phone)).toHaveLength(1);
+  const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "").slice(-10);
+  const mine = leads.filter((l) => digits(l.phone) === digits(phone));
+  expect(mine, "one lead for this visitor").toHaveLength(1);
+  expect(mine[0]).toMatchObject({ consent_given: true });
 });
 
-test("J5 /cma: an email request sends one email with the report link", async ({ page, request }) => {
-  test.setTimeout(180_000);
-  const email = visitor("cma-email").email;
-  await findHome(page, CMA_WITH_CREDITS);
-  await page.getByRole("radio", { name: "Email me" }).click();
-  await page.getByLabel("Email address").fill(email);
-  await page.getByText(/^I agree to receive my report/).click();
-  const [req] = await Promise.all([
-    page.waitForResponse((r) => r.request().method() === "POST" && /\/v1\/cma\/[^/]+\/request$/.test(r.url())),
-    page.getByRole("button", { name: "Email me my report" }).click(),
-  ]);
-  expect(req.status()).toBe(200);
-  const [mail] = await inbox(request, { vendor: "sendgrid", to: email, count: 1, timeoutMs: 120_000 });
-  expect(mail.html ?? mail.text ?? "").toMatch(/https?:\/\//);
-  expect((await cmaLeads(request, CMA_WITH_CREDITS)).filter((l) => l.email === email)).toHaveLength(1);
-});
-
-test("J5 /cma: with no SMS credits no text is sent, and the lead is still recorded", async ({ page, request }) => {
-  test.setTimeout(180_000);
-  const phone = "(213) 555-0189";
-  await findHome(page, CMA_NO_CREDITS);
-  await page.getByRole("radio", { name: "Text me" }).click();
-  await page.getByLabel("Mobile number").fill(phone);
-  await page.getByText(/^I agree to receive my report/).click();
-  const [req] = await Promise.all([
-    page.waitForResponse((r) => r.request().method() === "POST" && /\/v1\/cma\/[^/]+\/request$/.test(r.url())),
-    page.getByRole("button", { name: "Text me my report" }).click(),
-  ]);
-  console.log("J5 cma no-credit response:", req.status(), await req.text());
-  expect(req.status()).toBe(200);
-  await page.waitForTimeout(30_000); // the worker's turn
-  expect(await inbox(request, { vendor: "twilio", to: e164(phone), count: 0 })).toHaveLength(0);
-  expect((await cmaLeads(request, CMA_NO_CREDITS)).filter((l) => l.phone === e164(phone) || l.phone === phone)).toHaveLength(1);
-});
+// Not here yet, on purpose:
+// - The /cma EMAIL delivery goes through Resend, whose endpoint the worker
+//   hard-codes (tasks.py, "https://api.resend.com/emails"); the stack has no
+//   Resend double until that endpoint gets the same e2e-only override as
+//   SendGrid and Twilio. Follow-up PR.
+// - What /cma does for an agent with NO SMS credits is undecided. Today the
+//   worker texts the visitor and the agent anyway and floors the balance at 0;
+//   the /p page sends nothing at 0. That is a pricing rule, so it waits for the
+//   owner ([JERRY]) rather than being guessed in a test.
