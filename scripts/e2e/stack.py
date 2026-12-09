@@ -132,6 +132,13 @@ class Terminated(BaseException):
     """A termination signal arrived; `finally` blocks still run."""
 
 
+class TeardownFailed(RuntimeError):
+    """Owned processes survived TERM and KILL; the run directory was kept as evidence."""
+
+# The launcher's exit status when teardown failed, whatever the command returned.
+TEARDOWN_FAILED_STATUS = 70
+
+
 def become_subreaper():
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
@@ -223,10 +230,31 @@ def owned_teardown(stack, grace=20.0):
         yield
     finally:
         try:
-            stack.down(grace=grace)
+            survivors = stack.down(grace=grace)
         finally:
             for s, h in previous.items():
                 signal.signal(s, h)
+        # Fail closed (Codex, #346): a cleanup failure is never a successful run.
+        if survivors:
+            raise TeardownFailed(f"{len(survivors)} owned process(es) survived teardown; "
+                                 f"run directory kept at {stack.dir}")
+
+
+def run_and_tear_down(stack, run_command, grace=20.0):
+    """Exit status for one launch: the command's status, unless the run was
+    terminated (128 + signal) or teardown failed (TEARDOWN_FAILED_STATUS, which
+    wins over everything, including a passing command)."""
+    status = 1
+    try:
+        with owned_teardown(stack, grace=grace):
+            status = run_command()
+    except Terminated as t:
+        log(f"terminated by {t}; the stack was torn down")
+        status = 128 + getattr(signal, str(t), signal.SIGTERM)
+    except TeardownFailed as e:
+        log(f"TEARDOWN FAILED: {e}")
+        status = TEARDOWN_FAILED_STATUS
+    return status
 
 
 class Stack:
@@ -383,31 +411,28 @@ def inside(args):
     if args.path:
         os.environ["PATH"] = args.path
     stack = Stack(args.logs)
-    status = 1
-    try:
-        with owned_teardown(stack):
-            try:
-                stack.up()
-                env = stack.env(E2E_BASE_URL=WEB, E2E_API_URL=API, E2E_INBOX_URL=VENDORS,
-                                E2E_RUN_ID=stack.run.run_id, E2E_LOGS=str(stack.keep_logs))
-                # The command is the test runner; it gets no database or Redis URL.
-                for name in ("DATABASE_URL", "REDIS_URL", "CELERY_RESULT_URL"):
-                    env.pop(name, None)
-                log(f"running: {' '.join(args.command)}")
-                # Tracked like every service: its own children are torn down with it.
-                command = stack.spawn("command", args.command, env, log_to_file=False)
-                status = command.wait()
-            except Exception as e:  # noqa: BLE001 - reported, then the stack is torn down
-                log(f"FAILED: {e}")
-                for name, _ in stack.procs:
-                    path = stack.logs / f"{name}.log"
-                    if path.exists():
-                        print(f"----- {name}.log (tail) -----\n{path.read_text(errors='replace')[-1500:]}",
-                              flush=True)
-    except Terminated as t:
-        log(f"terminated by {t}; the stack was torn down")
-        status = 128 + getattr(signal, str(t), signal.SIGTERM)
-    sys.exit(status)
+
+    def run_command():
+        try:
+            stack.up()
+            env = stack.env(E2E_BASE_URL=WEB, E2E_API_URL=API, E2E_INBOX_URL=VENDORS,
+                            E2E_RUN_ID=stack.run.run_id, E2E_LOGS=str(stack.keep_logs))
+            # The command is the test runner; it gets no database or Redis URL.
+            for name in ("DATABASE_URL", "REDIS_URL", "CELERY_RESULT_URL"):
+                env.pop(name, None)
+            log(f"running: {' '.join(args.command)}")
+            # Tracked like every service: its own children are torn down with it.
+            return stack.spawn("command", args.command, env, log_to_file=False).wait()
+        except Exception as e:  # noqa: BLE001 - reported, then the stack is torn down
+            log(f"FAILED: {e}")
+            for name, _ in stack.procs:
+                path = stack.logs / f"{name}.log"
+                if path.exists():
+                    print(f"----- {name}.log (tail) -----\n{path.read_text(errors='replace')[-1500:]}",
+                          flush=True)
+            return 1
+
+    sys.exit(run_and_tear_down(stack, run_command))
 
 
 def main():
