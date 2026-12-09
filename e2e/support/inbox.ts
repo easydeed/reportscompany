@@ -2,9 +2,9 @@
 import { expect, type APIRequestContext } from "@playwright/test";
 
 export type Message = {
-  seq: number; vendor: "sendgrid" | "twilio" | "unserved";
+  seq: number; vendor: "sendgrid" | "twilio" | "simplyrets" | "unserved";
   to: string[] | string | null; subject?: string | null; html?: string | null; text?: string | null;
-  body?: string | null; path?: string;
+  body?: string | null; path?: string; query?: Record<string, string | string[]>;
 };
 
 const inboxUrl = (): string => {
@@ -27,13 +27,14 @@ const addressedTo = (m: Message, to: string) =>
 export async function inbox(
   request: APIRequestContext,
   { vendor, to, subject, count, timeoutMs = 20_000 }:
-    { vendor: Message["vendor"]; to: string; subject?: RegExp; count: number; timeoutMs?: number },
+    { vendor: Message["vendor"]; to?: string; subject?: RegExp; count: number; timeoutMs?: number },
 ): Promise<Message[]> {
   const read = async () => {
     const res = await request.get(`${inboxUrl()}/__inbox`, { params: { vendor } });
     const all = (await res.json()) as Message[];
-    return all.filter((m) => addressedTo(m, to) && (!subject || subject.test(m.subject ?? "")));
+    return all.filter((m) => (to === undefined || addressedTo(m, to)) && (!subject || subject.test(m.subject ?? "")));
   };
+  // count 0 reads what has arrived so far (with no `to`: every message of that vendor).
   if (count === 0) return read();
   let got: Message[] = [];
   await expect.poll(async () => (got = await read()).length, {

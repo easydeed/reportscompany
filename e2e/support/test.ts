@@ -10,12 +10,19 @@ import { test as base, expect } from "@playwright/test";
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
-const BROWSER_DOUBLES: Record<string, { status: number; contentType: string; body: string }> = {
+// A 1x1 transparent PNG.
+const PIXEL = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+
+const BROWSER_DOUBLES: Record<string, { status: number; contentType: string; body: string | Buffer }> = {
   // Report templates (the report-preview iframes, PDFs) load web fonts from Google
   // at render time. The double answers with no @font-face rules, so pages fall back
   // to their CSS font stacks and nothing is fetched from Google.
   "fonts.googleapis.com": { status: 200, contentType: "text/css", body: "/* LR-026: Google Fonts double */\n" },
   "fonts.gstatic.com": { status: 404, contentType: "text/plain", body: "" },
+  // The report-type previews in the report and schedule wizards show sample listing
+  // photos from Unsplash (api/routes/report_preview.py). The double is a blank pixel.
+  "images.unsplash.com": { status: 200, contentType: "image/png", body: PIXEL },
 };
 
 export const test = base.extend<{ egressGuard: void }>({

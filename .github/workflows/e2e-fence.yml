@@ -101,12 +101,12 @@ jobs:
 
       # Binaries only. The packages' own services are stopped: the stack starts its
       # own instances inside the namespace and never connects to these.
-      - name: Install PostgreSQL 17 and Redis server binaries
+      - name: Install PostgreSQL 17, Redis server and poppler (journeys read PDFs) binaries
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y -q postgresql-17 redis-server
+          sudo apt-get install -y -q postgresql-17 redis-server poppler-utils
           sudo systemctl stop redis-server postgresql || true
           "$E2E_PG_BIN/postgres" --version
 
@@ -138,11 +138,12 @@ jobs:
       - name: Install Chromium for the journey runner
         run: pnpm exec playwright install --with-deps chromium
 
-      # J10 (§6): every role's boundaries, through the real /login page and API.
-      - name: J10 boundaries inside the isolated namespace
+      # §6: J1 auth, J2 onboarding, J3 market report, J5 lead capture and J10 every
+      # role's boundaries, through the real pages and API, in one stack run.
+      - name: Journeys inside the isolated namespace
         run: |
           .venv/bin/python scripts/e2e/stack.py run --user "$USER" --logs "$RUNNER_TEMP/e2e-logs" -- \
-            "$GITHUB_WORKSPACE/node_modules/.bin/playwright" test e2e/10-boundaries.spec.ts
+            "$GITHUB_WORKSPACE/node_modules/.bin/playwright" test
 
       - name: The stack refuses a deployed-looking shell
         run: |
