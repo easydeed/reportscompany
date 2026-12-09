@@ -63,7 +63,11 @@ def _sendgrid(body):
     to = [t["email"] for p in payload.get("personalizations", []) for t in p.get("to", [])]
     html = next((c["value"] for c in payload.get("content", []) if c.get("type") == "text/html"), None)
     text = next((c["value"] for c in payload.get("content", []) if c.get("type") == "text/plain"), None)
-    return {"vendor": "sendgrid", "to": to, "subject": payload.get("subject"),
+    # SendGrid takes the subject at the top level or per personalization (the
+    # worker's provider uses the latter); a personalization's wins.
+    subject = next((p["subject"] for p in payload.get("personalizations", []) if p.get("subject")),
+                   payload.get("subject"))
+    return {"vendor": "sendgrid", "to": to, "subject": subject,
             "from": (payload.get("from") or {}).get("email"), "html": html, "text": text}
 
 
