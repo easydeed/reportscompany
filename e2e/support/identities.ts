@@ -9,7 +9,10 @@ export type Role =
 
 type Identities = {
   roles: Record<Role, { email: string; password: string; account_id: string }>;
-  objects: { b_report: string; b_schedule: string; b_lead: string };
+  objects: {
+    b_report: string; b_schedule: string; b_lead: string;
+    j5_pages: Record<string, { property_report_id: string; account_id: string; sms_credits: number; agent_phone: string }>;
+  };
 };
 
 let cached: Identities | undefined;
