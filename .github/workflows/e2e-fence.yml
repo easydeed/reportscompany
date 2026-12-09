@@ -48,6 +48,15 @@ jobs:
             "$RUNNER_TEMP/fence/bin/python" -m pytest -v -p no:cacheprovider \
             -c /dev/null --rootdir scripts/e2e scripts/e2e/fence_checks.py
 
+      # Owned-process teardown (Codex #346 P2): real children that outlive their
+      # leader, ignore SIGTERM or leave their session, and a terminated launcher;
+      # unrelated sentinels must survive. Run in the same namespace.
+      - name: Teardown checks inside the isolated namespace (unprivileged)
+        run: |
+          sudo -E "$RUNNER_TEMP/fence/bin/python" scripts/e2e/netns.py --user "$USER" -- \
+            "$RUNNER_TEMP/fence/bin/python" -m pytest -v -p no:cacheprovider \
+            -c /dev/null --rootdir scripts/e2e scripts/e2e/teardown_checks.py
+
       - name: The launcher refuses when it cannot isolate
         run: |
           set +e

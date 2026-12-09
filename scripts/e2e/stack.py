@@ -25,6 +25,7 @@ it started and deletes only the run directory it created (checked against the
 run id). It never drops a database or flushes a Redis it did not create.
 """
 import argparse
+import ctypes
 import json
 import os
 import shutil
@@ -36,6 +37,7 @@ import tempfile
 import time
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -113,6 +115,120 @@ def cmd_run(args):
 
 # ── inside the fence ─────────────────────────────────────────────────────────
 
+# ── owned-process teardown (Codex, #346 P2) ──────────────────────────────────
+#
+# Every process the stack starts, and everything they start, stays a descendant of
+# this launcher: it is a child subreaper, so an orphan (a child whose leader exited,
+# or one that left its group with setsid) is reparented here instead of to init.
+# Teardown signals by verified ancestry, never by a process-group number that could
+# by then belong to someone else: TERM, a bounded wait, then KILL, until nothing
+# remains. TERM, INT and HUP turn into that teardown. Only SIGKILL of the launcher
+# itself can skip it; that also ends the CI job that started it.
+
+PR_SET_CHILD_SUBREAPER = 36
+
+
+class Terminated(BaseException):
+    """A termination signal arrived; `finally` blocks still run."""
+
+
+def become_subreaper():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
+
+
+def _proc_stat(pid):
+    """(ppid, state) from /proc, or None if the process is gone."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        return int(fields[1]), fields[0]
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def descendants(root=None):
+    """Live (non-zombie) descendants of `root` (default: this process)."""
+    root = os.getpid() if root is None else root
+    children = {}
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            st = _proc_stat(int(entry))
+            if st:
+                children.setdefault(st[0], []).append((int(entry), st[1]))
+    out, todo = [], [root]
+    while todo:
+        for pid, state in children.get(todo.pop(), []):
+            todo.append(pid)
+            if state != "Z":
+                out.append(pid)
+    return out
+
+
+def _signal_descendant(pid, sig):
+    """Signal `pid` only if it is still our descendant; pidfd closes the reuse race."""
+    try:
+        fd = os.pidfd_open(pid)
+    except (ProcessLookupError, OSError):
+        return
+    try:
+        if pid in descendants():
+            signal.pidfd_send_signal(fd, sig)
+    except ProcessLookupError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _reap():
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if pid == 0:
+            return
+
+
+def stop_descendants(grace=20.0, kill_wait=10.0):
+    """TERM every descendant, wait up to `grace`, KILL what remains. Returns survivors."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, kill_wait)):
+        deadline = time.monotonic() + wait
+        sent = set()
+        while True:
+            _reap()
+            alive = descendants()
+            if not alive:
+                return []
+            for pid in alive:
+                if pid not in sent:   # also catches anything forked meanwhile
+                    _signal_descendant(pid, sig)
+                    sent.add(pid)
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+    _reap()
+    return descendants()
+
+
+@contextmanager
+def owned_teardown(stack, grace=20.0):
+    """Translate TERM/INT/HUP into a normal exit, and always run stack.down()."""
+    def on_signal(signum, _frame):
+        raise Terminated(signal.Signals(signum).name)
+    become_subreaper()
+    previous = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        try:
+            stack.down(grace=grace)
+        finally:
+            for s, h in previous.items():
+                signal.signal(s, h)
+
+
 class Stack:
     def __init__(self, logs_dir):
         self.run = targets.Run.new(PG_PORT, REDIS_PORT)
@@ -124,10 +240,10 @@ class Stack:
         self.procs = []
         self.jwt = uuid.uuid4().hex + uuid.uuid4().hex
 
-    def spawn(self, name, argv, env, cwd=ROOT):
-        out = open(self.logs / f"{name}.log", "w")
-        p = subprocess.Popen(argv, cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT,
-                             start_new_session=True)
+    def spawn(self, name, argv, env, cwd=ROOT, log_to_file=True):
+        out = open(self.logs / f"{name}.log", "w") if log_to_file else None
+        p = subprocess.Popen(argv, cwd=cwd, env=env, stdout=out,
+                             stderr=subprocess.STDOUT if log_to_file else None, start_new_session=True)
         self.procs.append((name, p))
         return p
 
@@ -233,18 +349,21 @@ class Stack:
             time.sleep(2)
         raise RuntimeError(f"stack not ready within {READY_TIMEOUT_S}s; last /ready: {last}")
 
-    def down(self):
-        for name, p in reversed(self.procs):
-            if p.poll() is None:
+    def down(self, grace=20.0):
+        # Teardown must finish: further termination signals are ignored from here on.
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)
+        survivors = stop_descendants(grace=grace)
+        for _, p in self.procs:
+            if p.returncode is None:
                 try:
-                    os.killpg(p.pid, signal.SIGTERM)
-                except ProcessLookupError:
+                    p.wait(timeout=0)
+                except (subprocess.TimeoutExpired, ChildProcessError):
                     pass
-        for name, p in reversed(self.procs):
-            try:
-                p.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                os.killpg(p.pid, signal.SIGKILL)
+        if survivors:
+            # Never delete a run directory something we started may still be using.
+            log(f"teardown left {len(survivors)} process(es) running; keeping {self.dir}")
+            return survivors
         try:
             shutil.copytree(self.logs, self.keep_logs / self.run.run_id, dirs_exist_ok=True)
             shutil.copy(self.dir / "inbox.jsonl", self.keep_logs / self.run.run_id / "inbox.jsonl")
@@ -253,6 +372,7 @@ class Stack:
         # Delete only the directory this run created, identified by its own run id.
         if (self.dir / ".e2e-run").read_text() == self.run.run_id:
             shutil.rmtree(self.dir)
+        return []
 
 
 def inside(args):
@@ -265,21 +385,28 @@ def inside(args):
     stack = Stack(args.logs)
     status = 1
     try:
-        stack.up()
-        env = stack.env(E2E_BASE_URL=WEB, E2E_API_URL=API, E2E_INBOX_URL=VENDORS,
-                        E2E_RUN_ID=stack.run.run_id, E2E_LOGS=str(stack.keep_logs))
-        # The command is the test runner; it gets no database or Redis URL.
-        for name in ("DATABASE_URL", "REDIS_URL", "CELERY_RESULT_URL"):
-            env.pop(name, None)
-        log(f"running: {' '.join(args.command)}")
-        status = subprocess.run(args.command, env=env, cwd=ROOT).returncode
-    except Exception as e:  # noqa: BLE001 - reported, then the stack is torn down
-        log(f"FAILED: {e}")
-        for name, _ in stack.procs:
-            tail = (stack.logs / f"{name}.log").read_text(errors="replace")[-1500:]
-            print(f"----- {name}.log (tail) -----\n{tail}", flush=True)
-    finally:
-        stack.down()
+        with owned_teardown(stack):
+            try:
+                stack.up()
+                env = stack.env(E2E_BASE_URL=WEB, E2E_API_URL=API, E2E_INBOX_URL=VENDORS,
+                                E2E_RUN_ID=stack.run.run_id, E2E_LOGS=str(stack.keep_logs))
+                # The command is the test runner; it gets no database or Redis URL.
+                for name in ("DATABASE_URL", "REDIS_URL", "CELERY_RESULT_URL"):
+                    env.pop(name, None)
+                log(f"running: {' '.join(args.command)}")
+                # Tracked like every service: its own children are torn down with it.
+                command = stack.spawn("command", args.command, env, log_to_file=False)
+                status = command.wait()
+            except Exception as e:  # noqa: BLE001 - reported, then the stack is torn down
+                log(f"FAILED: {e}")
+                for name, _ in stack.procs:
+                    path = stack.logs / f"{name}.log"
+                    if path.exists():
+                        print(f"----- {name}.log (tail) -----\n{path.read_text(errors='replace')[-1500:]}",
+                              flush=True)
+    except Terminated as t:
+        log(f"terminated by {t}; the stack was torn down")
+        status = 128 + getattr(signal, str(t), signal.SIGTERM)
     sys.exit(status)
 
 
