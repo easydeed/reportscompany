@@ -103,34 +103,68 @@ def test_unowned_redis_refused_before_connecting(url):
 
 # ── owned targets: the bounded marker read (real PostgreSQL) ────────────────
 
-def _scratch_run():
+def scratch_admin(url, connect):
+    """Admit TEST_DATABASE_URL, then connect ONLY with the canonical pinned DSN built
+    from it. The original string is never passed to a driver (Codex, #346 P1)."""
+    user, password, port, db = targets.admit_db_url(url)
+    admin = targets.pinned_dsn(user, password, port, db)
+    run = Run(str(uuid.uuid4()), pg_port=port, redis_port=16379,
+              db_name=f"e2e_marker_{uuid.uuid4().hex[:12]}", user=user, password=password)
+    return run, admin, connect(admin, autocommit=True)
+
+
+@pytest.fixture
+def owned_db():
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
         if os.environ.get("REQUIRE_DATABASE_TESTS") == "1":
             pytest.fail("TEST_DATABASE_URL is required")
         pytest.skip("TEST_DATABASE_URL not set")
     import psycopg
-    from urllib.parse import urlsplit
-    parts = urlsplit(url)
-    run = Run(str(uuid.uuid4()), pg_port=parts.port or 5432, redis_port=16379,
-              db_name=f"e2e_marker_{uuid.uuid4().hex[:12]}", user=parts.username or "postgres",
-              password=parts.password or "")
-    admin = url
-    return run, admin, psycopg, parts
-
-
-@pytest.fixture
-def owned_db():
-    run, admin, psycopg, parts = _scratch_run()
-    if parts.hostname not in ("127.0.0.1", "localhost"):
-        pytest.fail("TEST_DATABASE_URL must be a loopback server for the marker tests")
-    with psycopg.connect(admin, autocommit=True) as c:
-        c.execute(f"CREATE DATABASE {run.db_name}")
+    run, admin, conn = scratch_admin(url, psycopg.connect)
+    with conn:
+        conn.execute(f"CREATE DATABASE {run.db_name}")
     try:
         yield run, psycopg
     finally:
         with psycopg.connect(admin, autocommit=True) as c:
             c.execute(f"DROP DATABASE {run.db_name}")
+
+
+@pytest.mark.parametrize("url", [
+    "postgresql://tester@127.0.0.1:15432/postgres?host=production.invalid&port=5432",  # Codex's repro
+    "postgresql://tester@127.0.0.1:15432/postgres?hostaddr=10.0.0.5",
+    "postgresql://tester@127.0.0.1:15432/postgres?service=prod",
+    "postgresql://tester@127.0.0.1:15432/postgres?host=/var/run/postgresql",
+    "postgresql://tester@127.0.0.1:15432/postgres?sslmode=disable",          # any query at all
+    "postgresql://tester@127.0.0.1:15432,db.example:5432/postgres",           # several hosts
+    "postgresql://tester@%2Fvar%2Frun%2Fpostgresql/postgres",                 # socket as host
+    "postgresql://tester@/postgres",                                          # default socket
+    "postgresql://tester@db.example:5432/postgres",
+    "postgresql://tester@127.0.0.1:15432/a/b",
+    "mysql://tester@127.0.0.1/postgres",
+])
+def test_the_scratch_fixture_refuses_a_redirectable_url_before_connecting(url):
+    with pytest.raises(TargetRefused, match="nothing was connected"):
+        scratch_admin(url, no_connect)
+
+
+def test_the_pinned_dsn_ignores_a_redirecting_environment():
+    dsn = targets.pinned_dsn("u", "p w", 15432, "market_reports")
+    assert dsn == "postgresql://u:p%20w@127.0.0.1:15432/market_reports?hostaddr=127.0.0.1"
+    assert RUN.dsn.endswith("?hostaddr=127.0.0.1") and RUN.admin_dsn.endswith("?hostaddr=127.0.0.1")
+
+
+@pytest.mark.parametrize("env,named", [
+    ({"DATABASE_URL": "postgresql://u@127.0.0.1:5432/x?host=db.example"}, "DATABASE_URL"),
+    ({"TEST_DATABASE_URL": "postgresql://u@localhost/x?hostaddr=10.0.0.5"}, "TEST_DATABASE_URL"),
+    ({"DATABASE_URL": "postgresql://u@127.0.0.1:5432,db.example:5432/x"}, "DATABASE_URL"),
+    ({"PGHOSTADDR": "10.0.0.5"}, "PGHOSTADDR"),
+])
+def test_preflight_refuses_libpq_redirects(env, named):
+    with pytest.raises(TargetRefused) as e:
+        targets.preflight(env)
+    assert named in str(e.value)
 
 
 def test_owned_database_without_a_marker_is_refused(owned_db):
@@ -197,3 +231,12 @@ def test_owned_redis_marker(monkeypatch):
     FakeRedis.store[RUN.redis_marker_key] = "someone-else"
     with pytest.raises(TargetRefused, match="does not match"):
         targets.verify_redis(RUN, RUN.redis_url, client_factory=FakeRedis.from_url)
+
+
+def test_a_redirecting_PGHOSTADDR_does_not_move_the_owned_connection(owned_db, monkeypatch):
+    """Real PostgreSQL: with PGHOSTADDR pointing at an unroutable address, the pinned
+    DSN still reaches this run's own loopback server."""
+    run, _ = owned_db
+    targets.write_db_marker(run)
+    monkeypatch.setenv("PGHOSTADDR", "192.0.2.1")   # TEST-NET-1: never answers
+    targets.verify_db(run, run.dsn)

@@ -21,7 +21,7 @@ import os
 import re
 import uuid
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
@@ -49,6 +49,59 @@ class TargetRefused(RuntimeError):
     """Nothing was connected to and nothing was written."""
 
 
+# libpq lets a URL's query (and its environment) override the authority: a URL whose
+# host is 127.0.0.1 can still connect elsewhere through ?host=, ?hostaddr=, ?port=,
+# ?service= or a socket path, or name several hosts. Codex, #346 review.
+REDIRECT_KEYS = {"host", "hostaddr", "port", "service", "servicefile", "passfile",
+                 "unix_socket_path", "path", "socket"}
+
+
+def _redirects(value):
+    """Why a target URL could connect somewhere other than its visible host, or None."""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return "unparseable"
+    if "," in parts.netloc:
+        return "names several hosts"
+    query = {k.lower(): v for k, v in parse_qs(parts.query, keep_blank_values=True).items()}
+    # pinned_dsn's own `hostaddr=127.0.0.1` pins TCP to loopback; any other override redirects.
+    if query.get("hostaddr") == ["127.0.0.1"]:
+        query.pop("hostaddr")
+    if set(query) & REDIRECT_KEYS:
+        return "carries a host, port, service or socket override in its query"
+    return None
+
+
+def pinned_dsn(user, password, port, db):
+    """The only DSN shape this launcher connects with: TCP to 127.0.0.1, with hostaddr
+    pinned so a PGHOSTADDR in the environment cannot redirect it."""
+    auth = quote(user, safe="") + (":" + quote(password, safe="") if password else "")
+    return f"postgresql://{auth}@127.0.0.1:{int(port)}/{quote(db, safe='')}?hostaddr=127.0.0.1"
+
+
+def admit_db_url(url):
+    """(user, password, port, database) from an operator-supplied PostgreSQL URL, or
+    TargetRefused. Never connects. Callers connect only with pinned_dsn(...) built
+    from the result, never with the original string."""
+    try:
+        parts = urlsplit(url or "")
+        port = parts.port or 5432
+    except ValueError:
+        raise TargetRefused("database URL is not valid; nothing was connected") from None
+    if parts.scheme not in ("postgres", "postgresql"):
+        raise TargetRefused("database URL is not a postgresql:// URL; nothing was connected")
+    if parts.query or parts.fragment or _redirects(url):
+        raise TargetRefused("database URL carries query parameters that can redirect libpq; "
+                            "nothing was connected")
+    if parts.hostname not in ("127.0.0.1", "localhost"):
+        raise TargetRefused("database URL is not a loopback TCP host; nothing was connected")
+    db = unquote(parts.path.lstrip("/")) or "postgres"
+    if "/" in db:
+        raise TargetRefused("database URL path is not a single database name; nothing was connected")
+    return unquote(parts.username or "postgres"), unquote(parts.password or ""), port, db
+
+
 def _host(value):
     try:
         parts = urlsplit(value)
@@ -71,6 +124,8 @@ def preflight(env):
             host = _host(value) if "://" in value else value
             if host not in LOOPBACK:
                 problems.append(f"{name} names a non-loopback target")
+            elif "://" in value and _redirects(value):
+                problems.append(f"{name} {_redirects(value)}")
     if problems:
         # Names only: values are never echoed.
         raise TargetRefused("e2e stack refused, nothing was started: " + "; ".join(problems))
@@ -91,16 +146,12 @@ class Run:
         return cls(str(uuid.uuid4()), pg_port, redis_port)
 
     @property
-    def _auth(self):
-        return f"{self.user}:{self.password}" if self.password else self.user
-
-    @property
     def admin_dsn(self):
-        return f"postgresql://{self._auth}@127.0.0.1:{self.pg_port}/postgres"
+        return pinned_dsn(self.user, self.password, self.pg_port, "postgres")
 
     @property
     def dsn(self):
-        return f"postgresql://{self._auth}@127.0.0.1:{self.pg_port}/{self.db_name}"
+        return pinned_dsn(self.user, self.password, self.pg_port, self.db_name)
 
     @property
     def redis_url(self):
