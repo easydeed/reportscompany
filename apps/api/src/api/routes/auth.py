@@ -868,15 +868,21 @@ def verify_email(body: VerifyEmailRequest, background_tasks: BackgroundTasks):
     with psycopg.connect(settings.DATABASE_URL, autocommit=False) as conn:
         with conn.cursor() as cur:
             # Find valid token
+            # Expiry is decided by the database. `expires_at` is TIMESTAMPTZ, so
+            # psycopg returns an aware datetime, and comparing it with the naive
+            # `datetime.utcnow()` raised TypeError: every verification was a 500.
+            # Same fix as reset_password (#308). FOR UPDATE: two clicks on one
+            # link cannot both pass the "not yet verified" check.
             cur.execute("""
                 SELECT 
                     evt.id::text,
                     evt.user_id::text,
                     evt.email,
-                    evt.expires_at,
+                    evt.expires_at <= NOW() AS expired,
                     evt.verified_at
                 FROM email_verification_tokens evt
                 WHERE evt.token = %s
+                FOR UPDATE OF evt
             """, (token,))
             
             row = cur.fetchone()
@@ -887,14 +893,14 @@ def verify_email(body: VerifyEmailRequest, background_tasks: BackgroundTasks):
                     detail="Invalid verification link."
                 )
             
-            token_id, user_id, email, expires_at, verified_at = row
+            token_id, user_id, email, expired, verified_at = row
             
             # Check if already verified
             if verified_at is not None:
                 return {"ok": True, "message": "Email already verified."}
             
             # Check if expired
-            if expires_at < datetime.utcnow():
+            if expired:
                 raise HTTPException(
                     status_code=400,
                     detail="Verification link has expired. Please request a new one."
