@@ -77,7 +77,7 @@ test("J4: a schedule runs on the ticker and sends exactly one email; the plan li
   const body = await runs.json();
   const rows = Array.isArray(body) ? body : body.runs;
   expect(rows, "one schedule run recorded").toHaveLength(1);
-  console.log("J4 run row:", JSON.stringify(rows[0]));
+  expect(rows[0]).toMatchObject({ schedule_id: schedule.id, status: "completed", error: null });
 
   // At the limit: one more schedule is refused with the limit message.
   expect((await plan(request, token)).usage.schedules_active).toBe(limit);
@@ -87,6 +87,7 @@ test("J4: a schedule runs on the ticker and sends exactly one email; the plan li
             cadence: "weekly", weekly_dow: 1, send_hour: 9, send_minute: 0, timezone: "UTC",
             recipients: [recipient] },
   });
-  console.log("J4 over-limit:", refused.status(), await refused.text());
   expect(refused.status()).toBe(429);
+  expect((await refused.json()).detail).toMatchObject({
+    error: "schedule_limit_reached", product: "schedules", used: limit, limit });
 });
