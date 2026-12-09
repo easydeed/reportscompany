@@ -61,7 +61,8 @@ test("J4: a schedule runs on the ticker and sends exactly one email; the plan li
     data: { weekly_dow: at.getUTCDay(), send_hour: at.getUTCHours(), send_minute: at.getUTCMinutes(), timezone: "UTC" },
   });
   expect(moved.status()).toBe(200);
-  const due = new Date((await moved.json()).next_run_at).getTime();
+  const reread = await request.get(`${apiUrl()}/v1/schedules/${schedule.id}`, { headers: auth(token) });
+  const due = new Date((await reread.json()).next_run_at).getTime();
   expect(Math.abs(due - at.getTime())).toBeLessThan(60_000);
 
   // The ticker admits it, the worker generates it, the email goes out once.
