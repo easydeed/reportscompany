@@ -122,3 +122,97 @@ test("J5: an agent with no SMS credits gets no text, and the lead is still recor
   // The text would have been sent inside the capture request, before it answered.
   expect(await inbox(request, { vendor: "twilio", to: e164(agent_phone), count: 0 })).toHaveLength(0);
 });
+
+// ---------------------------------------------------------------------------
+// The home-value page /cma/{agent_code}: the visitor types an address (SiteX
+// double), confirms the home, picks text or email, ticks consent, and the worker
+// sends them their report (SimplyRETS double for the comparable sales).
+
+const CMA_WITH_CREDITS = "e2ecma1";
+const CMA_NO_CREDITS = "e2ecma0";
+const CMA_OWNER: Record<string, Role> = { [CMA_WITH_CREDITS]: "regular", [CMA_NO_CREDITS]: "sponsored_a" };
+
+async function cmaLeads(request: APIRequestContext, code: string) {
+  const token = await loginToApi(request, CMA_OWNER[code]);
+  const res = await request.get(`${apiUrl()}/v1/leads`, { headers: { Authorization: `Bearer ${token}` }, params: { limit: 200 } });
+  expect(res.status()).toBe(200);
+  return ((await res.json()).leads as Array<Record<string, unknown>>).filter((l) => l.source === "cma_page");
+}
+
+async function findHome(page: Page, code: string) {
+  await page.goto(`/cma/${code}`);
+  await page.getByLabel("Street address").fill("7 Fixture Court, Irvine, CA 92602");
+  await page.getByRole("button", { name: "Find my home" }).click();
+  await expect(page.getByRole("heading", { name: "Is this your home?" })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Yes, that's it" }).click();
+  await expect(page.getByRole("heading", { name: "Where should it go?" })).toBeVisible();
+}
+
+test("J5 /cma: the box is required; a text request sends one text with the report link", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const phone = "(213) 555-0188";
+  await findHome(page, CMA_WITH_CREDITS);
+  await page.getByRole("radio", { name: "Text me" }).click();
+  await page.getByLabel("Mobile number").fill(phone);
+  await page.getByLabel("Your name").fill("J5 Texter");
+  const send = page.getByRole("button", { name: "Text me my report" });
+  await expect(send, "no consent, no submit").toBeDisabled();
+
+  const refused = await request.post(`${apiUrl()}/v1/cma/${CMA_WITH_CREDITS}/request`, {
+    failOnStatusCode: false,
+    data: { phone: e164(phone), delivery_method: "sms", consent_given: false, property_apn: "x", property_fips: "06059",
+            property_address: "7 Fixture Court", property_city: "Irvine", property_state: "CA", property_zip: "92602" },
+  });
+  expect(refused.status()).toBe(422);
+
+  await page.getByText(/^I agree to receive my report/).click();
+  await expect(send).toBeEnabled();
+  const [req] = await Promise.all([
+    page.waitForResponse((r) => r.request().method() === "POST" && /\/v1\/cma\/[^/]+\/request$/.test(r.url())),
+    send.click(),
+  ]);
+  expect(req.status()).toBe(200);
+  const sent = req.request().postDataJSON();
+  expect(sent.consent_given).toBe(true);
+  expect(sent.consent_text).toBeTruthy();
+
+  const [text] = await inbox(request, { vendor: "twilio", to: e164(phone), count: 1, timeoutMs: 120_000 });
+  expect(text.body ?? "").toMatch(/https?:\/\//);
+  const leads = await cmaLeads(request, CMA_WITH_CREDITS);
+  expect(leads.filter((l) => l.phone === e164(phone) || l.phone === phone)).toHaveLength(1);
+});
+
+test("J5 /cma: an email request sends one email with the report link", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const email = visitor("cma-email").email;
+  await findHome(page, CMA_WITH_CREDITS);
+  await page.getByRole("radio", { name: "Email me" }).click();
+  await page.getByLabel("Email address").fill(email);
+  await page.getByText(/^I agree to receive my report/).click();
+  const [req] = await Promise.all([
+    page.waitForResponse((r) => r.request().method() === "POST" && /\/v1\/cma\/[^/]+\/request$/.test(r.url())),
+    page.getByRole("button", { name: "Email me my report" }).click(),
+  ]);
+  expect(req.status()).toBe(200);
+  const [mail] = await inbox(request, { vendor: "sendgrid", to: email, count: 1, timeoutMs: 120_000 });
+  expect(mail.html ?? mail.text ?? "").toMatch(/https?:\/\//);
+  expect((await cmaLeads(request, CMA_WITH_CREDITS)).filter((l) => l.email === email)).toHaveLength(1);
+});
+
+test("J5 /cma: with no SMS credits no text is sent, and the lead is still recorded", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const phone = "(213) 555-0189";
+  await findHome(page, CMA_NO_CREDITS);
+  await page.getByRole("radio", { name: "Text me" }).click();
+  await page.getByLabel("Mobile number").fill(phone);
+  await page.getByText(/^I agree to receive my report/).click();
+  const [req] = await Promise.all([
+    page.waitForResponse((r) => r.request().method() === "POST" && /\/v1\/cma\/[^/]+\/request$/.test(r.url())),
+    page.getByRole("button", { name: "Text me my report" }).click(),
+  ]);
+  console.log("J5 cma no-credit response:", req.status(), await req.text());
+  expect(req.status()).toBe(200);
+  await page.waitForTimeout(30_000); // the worker's turn
+  expect(await inbox(request, { vendor: "twilio", to: e164(phone), count: 0 })).toHaveLength(0);
+  expect((await cmaLeads(request, CMA_NO_CREDITS)).filter((l) => l.phone === e164(phone) || l.phone === phone)).toHaveLength(1);
+});

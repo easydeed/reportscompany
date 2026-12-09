@@ -1,4 +1,4 @@
-"""LR-026 §4: local doubles for SendGrid, Twilio and SimplyRETS, one stdlib server per run.
+"""LR-026 §4: local doubles for SendGrid, Twilio, SimplyRETS and SiteX, one stdlib server per run.
 
 Every request is appended to a JSONL inbox. Tests read it through
 GET /__inbox (optionally ?vendor=sendgrid|twilio), and can reset it with
@@ -9,6 +9,9 @@ POST /__inbox/reset between journeys.
   GET  /properties                                 SimplyRETS: the fixed listings in
                                                    simplyrets_fixture.py for the area
                                                    asked for, paged, X-Total-Count
+  POST /ls/apigwy/oauth2/v1/token                  SiteX: a bearer token
+  GET  /realestatedata/search                      SiteX: the property in sitex_fixture.py
+                                                   at the address asked for
   anything else                                    404 and recorded, so a call to a
                                                    vendor the doubles do not serve
                                                    fails visibly instead of passing
@@ -27,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import simplyrets_fixture
+import sitex_fixture
 
 TWILIO_PREFIX = "/2010-04-01/Accounts/"
 
@@ -103,6 +107,12 @@ def make_server(port, inbox_path):
                 return self._reply(200, json.dumps(inbox.read(vendor)).encode())
             if parts.path == "/__health":
                 return self._reply(200, b'{"ok":true}')
+            if parts.path == "/realestatedata/search":
+                q = {k: v[0] for k, v in parse_qs(parts.query).items()}
+                inbox.add({"vendor": "sitex", "query": q})
+                if self.headers.get("Authorization") != "Bearer e2e-sitex-token":
+                    return self._reply(401, b'{"error":"unauthorized"}')
+                return self._reply(200, json.dumps(sitex_fixture.profile(q.get("addr"), q.get("lastLine"))).encode())
             if parts.path == "/properties":
                 rows, total, record = _simplyrets(parts.query)
                 inbox.add(record)
@@ -117,6 +127,8 @@ def make_server(port, inbox_path):
             if path == "/__inbox/reset":
                 inbox.reset()
                 return self._reply(204)
+            if path == "/ls/apigwy/oauth2/v1/token":
+                return self._reply(200, b'{"access_token":"e2e-sitex-token","token_type":"Bearer","expires_in":600}')
             if path == "/v3/mail/send":
                 rec = inbox.add(_sendgrid(body))
                 return self._reply(202, headers=[("X-Message-Id", f"e2e-msg-{rec['seq']}")])

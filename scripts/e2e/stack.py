@@ -9,7 +9,7 @@ unprivileged user. Inside, it creates everything it uses in a new run directory:
 
   PostgreSQL   initdb + postgres on 127.0.0.1:15432, then a run marker table
   Redis        its own redis-server on 127.0.0.1:16379, persistence off, a marker key
-  Doubles      fake_vendors.py on 127.0.0.1:18900 (SendGrid, Twilio, SimplyRETS)
+  Doubles      fake_vendors.py on 127.0.0.1:18900 (SendGrid, Twilio, SimplyRETS, SiteX)
   API          uvicorn on 127.0.0.1:18000, ENVIRONMENT=e2e, a random JWT_SECRET
   Worker       celery worker (PDF_ENGINE=playwright, PRINT_BASE = the web)
   Ticker       python -m worker.schedules_tick, TICK_INTERVAL=5
@@ -312,6 +312,7 @@ class Stack:
             # Not the demo username: the worker's demo mode drops city search
             # (query_builders.IS_DEMO), and production never runs in it.
             SIMPLYRETS_USERNAME="e2e-double", SIMPLYRETS_PASSWORD="e2e-not-a-password",
+            SITEX_CLIENT_ID="e2e-double", SITEX_CLIENT_SECRET="e2e-not-a-secret", SITEX_FEED_ID="100001",
             PDF_ENGINE="playwright", AI_INSIGHTS_ENABLED="false", TICK_INTERVAL="5",
             # No R2: the worker copies files here and links them on the API (dev_files.py).
             DEV_FILES_DIR=str(self.dir / "dev-files"),

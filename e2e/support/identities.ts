@@ -12,6 +12,7 @@ type Identities = {
   objects: {
     b_report: string; b_schedule: string; b_lead: string;
     j5_pages: Record<string, { property_report_id: string; account_id: string; sms_credits: number; agent_phone: string }>;
+    j5_cma: Record<string, string>;
   };
 };
 
