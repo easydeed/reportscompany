@@ -10,6 +10,8 @@ on:
     paths:
       - ".github/workflows/e2e-fence.yml"
       - "scripts/e2e/**"
+      - "e2e/**"
+      - "playwright.config.ts"
   workflow_dispatch:
 
 permissions:
@@ -70,7 +72,8 @@ jobs:
   # PostgreSQL 17 and Redis in a fresh run directory (no service containers, no
   # inherited URLs), the vendor doubles, API, worker, ticker and `next start`, then
   # runs the smoke: /ready all ok, the web serves, and a real sign-up's verification
-  # email lands at the SendGrid double. Advisory, like the fence job.
+  # email lands at the SendGrid double. Then J10 (boundaries). Advisory, like the
+  # fence job.
   stack:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -130,6 +133,16 @@ jobs:
         run: |
           .venv/bin/python scripts/e2e/stack.py run --user "$USER" --logs "$RUNNER_TEMP/e2e-logs" -- \
             "$GITHUB_WORKSPACE/.venv/bin/python" scripts/e2e/smoke.py
+
+      # The test runner's own Chromium (root @playwright/test), installed outside the fence.
+      - name: Install Chromium for the journey runner
+        run: pnpm exec playwright install --with-deps chromium
+
+      # J10 (§6): every role's boundaries, through the real /login page and API.
+      - name: J10 boundaries inside the isolated namespace
+        run: |
+          .venv/bin/python scripts/e2e/stack.py run --user "$USER" --logs "$RUNNER_TEMP/e2e-logs" -- \
+            "$GITHUB_WORKSPACE/node_modules/.bin/playwright" test e2e/10-boundaries.spec.ts
 
       - name: The stack refuses a deployed-looking shell
         run: |
