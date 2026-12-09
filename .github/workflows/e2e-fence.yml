@@ -48,6 +48,15 @@ jobs:
             "$RUNNER_TEMP/fence/bin/python" -m pytest -v -p no:cacheprovider \
             -c /dev/null --rootdir scripts/e2e scripts/e2e/fence_checks.py
 
+      # Owned-process teardown (Codex #346 P2): real children that outlive their
+      # leader, ignore SIGTERM or leave their session, and a terminated launcher;
+      # unrelated sentinels must survive. Run in the same namespace.
+      - name: Teardown checks inside the isolated namespace (unprivileged)
+        run: |
+          sudo -E "$RUNNER_TEMP/fence/bin/python" scripts/e2e/netns.py --user "$USER" -- \
+            "$RUNNER_TEMP/fence/bin/python" -m pytest -v -p no:cacheprovider \
+            -c /dev/null --rootdir scripts/e2e scripts/e2e/teardown_checks.py
+
       - name: The launcher refuses when it cannot isolate
         run: |
           set +e
@@ -56,3 +65,86 @@ jobs:
           sudo -E "$RUNNER_TEMP/fence/bin/python" scripts/e2e/netns.py --user root -- true
           test $? -eq 2 || { echo "netns.py ran the workload as root instead of refusing"; exit 1; }
           echo "refusals OK"
+
+  # LR-026 §3.2: the whole stack inside that namespace. stack.py starts its own
+  # PostgreSQL 17 and Redis in a fresh run directory (no service containers, no
+  # inherited URLs), the vendor doubles, API, worker, ticker and `next start`, then
+  # runs the smoke: /ready all ok, the web serves, and a real sign-up's verification
+  # email lands at the SendGrid double. Advisory, like the fence job.
+  stack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      E2E_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Poetry
+        run: pipx install poetry
+
+      # pnpm with the frozen lockfile, exactly as Vercel and frontend-tests.yml install
+      # the web app. `npm ci` reads package-lock.json, which has drifted (Recharts
+      # 3.10.1 against pnpm's 3.3.0) and does not build.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      # Binaries only. The packages' own services are stopped: the stack starts its
+      # own instances inside the namespace and never connects to these.
+      - name: Install PostgreSQL 17 and Redis server binaries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -q postgresql-17 redis-server
+          sudo systemctl stop redis-server postgresql || true
+          "$E2E_PG_BIN/postgres" --version
+
+      - name: Install node dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Same shared-venv pattern as backend-tests.yml (D-357: one package at a time).
+      - name: Install API and worker dependencies
+        run: |
+          python -m venv .venv
+          (cd apps/api && VIRTUAL_ENV="$GITHUB_WORKSPACE/.venv" POETRY_VIRTUALENVS_CREATE=false poetry install --no-root)
+          (cd apps/worker && VIRTUAL_ENV="$GITHUB_WORKSPACE/.venv" POETRY_VIRTUALENVS_CREATE=false \
+            POETRY_INSTALLER_PARALLEL=false poetry install --no-root)
+
+      # The worker renders PDFs with the Python Playwright in its own lock.
+      - name: Install Chromium for the worker's PDF engine
+        run: .venv/bin/python -m playwright install --with-deps chromium
+
+      # Outside the namespace: the build may fetch fonts.
+      - name: Build the web app for the stack's API origin
+        run: .venv/bin/python scripts/e2e/stack.py build
+
+      - name: Stack smoke inside the isolated namespace
+        run: |
+          .venv/bin/python scripts/e2e/stack.py run --user "$USER" --logs "$RUNNER_TEMP/e2e-logs" -- \
+            "$GITHUB_WORKSPACE/.venv/bin/python" scripts/e2e/smoke.py
+
+      - name: The stack refuses a deployed-looking shell
+        run: |
+          set +e
+          REDIS_URL=rediss://default:x@cache.example:6379 .venv/bin/python scripts/e2e/stack.py run --user "$USER" -- true
+          test $? -eq 2 || { echo "stack.py started with a non-loopback REDIS_URL"; exit 1; }
+          ENVIRONMENT=production .venv/bin/python scripts/e2e/stack.py run --user "$USER" -- true
+          test $? -eq 2 || { echo "stack.py started under ENVIRONMENT=production"; exit 1; }
+          echo "refusals OK"
+
+      # Synthetic data only (§5): process logs and the vendor inbox.
+      - name: Keep stack logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-stack-logs
+          path: ${{ runner.temp }}/e2e-logs
+          retention-days: 14
