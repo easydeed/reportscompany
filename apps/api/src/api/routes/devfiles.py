@@ -7,6 +7,12 @@ from ..settings import settings
 router = APIRouter()
 BASE = "/tmp/mr_reports"
 
+
+def _refuse_in_production():
+    """S2: every dev-files route is 404 in production, so probes can't confirm it exists."""
+    if settings.ENVIRONMENT == "production":
+        raise HTTPException(status_code=404, detail="Not Found")
+
 @router.get("/dev-files/reports/{run_id}.pdf")
 def dev_pdf(run_id: str):
     """Dev-only route: serves PDFs without auth for easy browser testing.
@@ -16,8 +22,7 @@ def dev_pdf(run_id: str):
     skips auth for /dev-files/, but this handler will refuse to serve in
     production (defense-in-depth).
     """
-    if settings.ENVIRONMENT == "production":
-        raise HTTPException(status_code=404, detail="Not Found")
+    _refuse_in_production()
     path = os.path.join(BASE, f"{run_id}.pdf")
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="File not found")
@@ -33,8 +38,7 @@ DEV_FILES_DEFAULT_DIR = "/tmp/mr_reports/dev-files"
 @router.get("/dev-files/{key:path}")
 def dev_file(key: str):
     """Dev-only, like the route above: 404 in production, and nothing outside the store."""
-    if settings.ENVIRONMENT == "production":
-        raise HTTPException(status_code=404, detail="Not Found")
+    _refuse_in_production()
     root = os.path.realpath(os.getenv("DEV_FILES_DIR") or DEV_FILES_DEFAULT_DIR)
     path = os.path.realpath(os.path.join(root, key))
     if not path.startswith(root + os.sep) or not os.path.isfile(path):
