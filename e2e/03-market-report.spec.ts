@@ -5,7 +5,7 @@
 // closed sales (median $1,025,000), 14 new listings, 3 pending, in whatever area
 // was asked for. The PDF is read with poppler, so the checks are on what the
 // customer gets, not on a status code.
-import type { APIRequestContext, BrowserContext } from "@playwright/test";
+import type { APIRequestContext, BrowserContext, Page } from "@playwright/test";
 import { test, expect } from "./support/test";
 import { apiUrl, loginThroughPage, loginToApi } from "./support/identities";
 import { inbox, resetInbox } from "./support/inbox";
@@ -19,9 +19,13 @@ async function marketReportsUsed(request: APIRequestContext, token: string): Pro
   return (await res.json()).usage.market_reports_used;
 }
 
+/** Downloads from any page of the context: the page that clicked, or a tab it
+ *  opened (full Chrome opens one for `target=_blank`; the headless shell does not). */
 function downloadsIn(context: BrowserContext): string[] {
   const urls: string[] = [];
-  context.on("page", (p) => p.on("download", (d) => urls.push(d.url())));
+  const watch = (p: Page) => p.on("download", (d) => urls.push(d.url()));
+  context.pages().forEach(watch);
+  context.on("page", watch);
   return urls;
 }
 
