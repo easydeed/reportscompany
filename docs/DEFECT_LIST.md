@@ -64,14 +64,14 @@ Every defect carries its own `**Status:**` line. **That line is the source of tr
 | State | Count | Meaning |
 |---|---|---|
 | `recorded` | 85 | Observed, not yet triaged |
-| `open` | 79 | Real, unfixed |
-| `fixed` | 230 | Corrected in code, with the branch or PR named on the entry |
+| `open` | 81 | Real, unfixed |
+| `fixed` | 231 | Corrected in code, with the branch or PR named on the entry |
 | `closed-not-live` | 12 | Not occurring in production, with the evidence named on the entry |
 | `duplicate` | 1 | The same defect as an earlier entry, which carries the work. Kept as a pointer, never deleted |
 | `accepted` | 2 | The owner decided the behaviour stands as it is, with the decision and its date named on the entry |
-| **Total** | **409** | D-001 … D-404 and D-406 … D-410; D-405 is reserved on [#316](https://github.com/easydeed/reportscompany/pull/316); no duplicate IDs |
+| **Total** | **412** | D-001 … D-404 and D-406 … D-413; D-405 is reserved on [#316](https://github.com/easydeed/reportscompany/pull/316); no duplicate IDs |
 
-**Open by severity:** BROKEN 13 · WRONG 39 · FRAGILE 27 · ROUGH 0. (Sums to 79, the open total.)
+**Open by severity:** BROKEN 13 · WRONG 39 · FRAGILE 29 · ROUGH 0. (Sums to 81, the open total.)
 
 > **THIS TABLE WENT STALE AND NOTHING NOTICED — including the sweep that was about exactly that.**
 > On 2026-09-23 it read `open 33 · fixed 53 · Total 91`, with a severity line summing to 34 against
@@ -125,6 +125,8 @@ Rules that hold across every change, learned from a defect that nearly shipped. 
 ## Test environment
 
 Local, per Rev A §2A. Postgres **16.13** (system package — the Docker daemon is unavailable in this container, so `docker-compose.yml`'s `postgres:15-alpine` could not be used; **version deviation from production**), Redis 7.0.15, API on `127.0.0.1:10000` via uvicorn, venv **Python 3.12** (see D-003), `ENVIRONMENT=development`, `JWT_SECRET=local-test-secret`. Database built from `db/migrations/` (see D-001 for how). Accounts provisioned by `scripts/seed_test_accounts.py` (T2.1).
+
+**December 9 scope clarification:** the superuser observations below describe this historical local environment, not a current production-role check. D-411 records the fresh production audit connection's different owner role, the 23 owned RLS tables without FORCE RLS, and the remaining effective-service-role inventory.
 
 **Critical context for reading everything below:** the app connects to Postgres as the `postgres` **superuser**, which owns every table, and no migration issues `FORCE ROW LEVEL SECURITY`. Postgres therefore **does not apply RLS policies to the application at all**. Verified directly:
 
@@ -13006,6 +13008,8 @@ D-192's render pass, by noticing why a locally minted cookie rendered the produc
 **Status:** `open` — **not fixed in this pass, by instruction.** What it exposes is established
 below; what to do about it is a decision, and one of the options has a cost.
 
+**December 9, 2026 confirmation:** LR-026 J10 in [#347](https://github.com/easydeed/reportscompany/pull/347) distinguishes the web redirect convenience from the API boundary. Current `apps/web/middleware.ts:10-20` still decodes without a signature check, then trusts the decoded role/expiry claims. The runner's unsigned-admin-token case proves that the API rejects it with 401; it does not prove middleware signature verification or close this entry. This is the existing board entry for the unverified-JWT finding, not a new duplicate. No production session was forged for this confirmation.
+
 `apps/web/middleware.ts` is the only thing standing between an unauthenticated request and every
 authenticated route. Its own comment says what it does:
 
@@ -16580,6 +16584,43 @@ The API's second customer sender, `apps/api/src/api/services/twilio_sms.py:84`, 
 **Required follow-up:** separately review removing the fixed-password creation/reset behavior from the current bootstrap path and providing secure operator-controlled admin provisioning. Decide any history-redaction work explicitly, with coordination for clones and open branches. Do not rerun 0026 on production or rewrite its recorded migration checksum to remediate this entry; no history rewrite, migration edit or production change is authorized by this filing.
 
 **Acceptance:** a fresh disposable bootstrap cannot create or reset an admin to the retired known value; an existing admin's credentials are preserved by the replacement provisioning path; credential scanning prevents new fixed admin secrets. Record the history-handling decision separately. Production rotation is already verified and must not be confused with completion of the residual bootstrap/history work.
+
+### D-411 — Owner/superuser connections bypass RLS; J10 tests application predicates, not policy enforcement
+
+**Severity:** FRAGILE
+**Status:** `open` — filed December 9 from LR-026 [#346](https://github.com/easydeed/reportscompany/pull/346) / [#347](https://github.com/easydeed/reportscompany/pull/347). Separate from the fixed route leaks D-005 and missing-context defect D-006.
+
+**Evidence:** `scripts/e2e/stack.py` in #346 initializes PostgreSQL with `-U postgres`, and `targets.Run` defaults to that role for the API/worker DSN. That fixture superuser bypasses RLS, so J10's cross-tenant cases exercise handwritten predicates, not database policies. The historical superuser observations elsewhere in this document are local-probe evidence and must not be presented as a current production-role audit.
+
+**Read-only production distinction (December 9):** the Render query connection is `mr_staging_db_user`, with `rolsuper=false` and `rolbypassrls=false`. It owns all **23** public RLS-enabled tables; **0** use FORCE RLS. Table owners normally bypass policies unless FORCE RLS is enabled. This establishes the audit connection's owner bypass, not the effective role configured on every application service. No grants, roles, policies, service settings or customer rows were changed.
+
+**Impact:** passing J10 is evidence for application-level isolation, not independent RLS protection. A missing account predicate can therefore remain a leak where the runtime role bypasses RLS. This filing does not claim an observed production cross-tenant read or invalidate J10's explicit API assertions.
+
+**Acceptance:** inventory the actual API/worker/ticker/bridge effective roles read-only; review a least-privileged runtime role/policy rollout with the existing context and admin requirements. Add independent tests under a role that really enforces policies, including forbidden and permitted tenant/admin controls. Preserve the application-predicate tests. No role switch, FORCE RLS migration or production configuration change is authorized by this filing.
+
+### D-412 — npm and pnpm lockfiles resolve different web dependency trees
+
+**Severity:** FRAGILE
+**Status:** `open` — filed December 9 from [#346](https://github.com/easydeed/reportscompany/pull/346); the stack's use of frozen pnpm avoids the immediate failure but does not reconcile the lockfiles.
+
+**Evidence:** main's `package-lock.json` resolves root `node_modules/recharts` to **3.10.1**; `pnpm-lock.yaml` resolves the web importer's `recharts` to **3.3.0**. #346's [first runner job](https://github.com/easydeed/reportscompany/actions/runs/48186048524/job/147901245208) failed `next build` with the npm tree at `apps/web/app/app/admin/analytics/page.tsx:378` and `:407` (TS2322 Tooltip formatter types). Vercel and frontend CI use frozen pnpm. `backend-tests.yml` still runs `npm ci` for Playwright-dependent checks, so the two release lanes do not consume one dependency graph.
+
+**Impact:** a build or check against one tree cannot establish compatibility with the other. The stack's switch to production's pnpm tree is appropriate containment, not a lockfile repair. No lockfile was regenerated in this filing.
+
+**Acceptance:** choose and document the supported package-manager/lockfile contract, align every build/check consumer, and either deliberately reconcile the second lockfile or remove it only after proving it has no consumer. Frozen installs, the analytics typecheck/build and Playwright-dependent backend checks must pass against the agreed tree; add a guard against renewed drift.
+
+### D-413 — Email verification links returned 500 on an aware/naive expiry comparison
+
+**Severity:** BROKEN
+**Status:** `fixed` — [#348](https://github.com/easydeed/reportscompany/pull/348) merged at `3fa6a281` and the Render API reported that exact commit live on December 9. No verification resends or bulk repairs performed.
+
+**Evidence and repair:** `email_verification_tokens.expires_at` is TIMESTAMPTZ, while `auth.py::verify_email` compared the aware driver result to naive `datetime.utcnow()`. Real-PostgreSQL tests fail on the old valid/expired/replay paths. #348 moves expiry into SQL (`expires_at <= NOW()`), locks the token row and preserves idempotent replay/refusal behavior. Exact-head CI: 5,184 passed, Release gate green; the builder also proved the real browser signup/link journey in the isolated stack. No migration.
+
+**Read-only production impact (December 9, 19:42 UTC):** 22 active unverified users in 22 active primary accounts, with no verified active primary user in those accounts. There are 12 retained verification tokens for 12 of these users: ever verified 0, open links 0, last success NULL; all 12 are expired. Ten of the unverified users have no retained token. TTL is 24 hours; DB session timezone is UTC. Counts contain no identities, addresses or token values.
+
+**Onset qualification:** git first introduces this code at `8faf7aa4`, December 27, 2025 07:29:52 UTC. Since that boundary, 36 account rows and 36 user rows were created, including 21 current active unverified users. The first retained token is May 11, 2026 17:34:25.905789 UTC; 15 account/user rows were created since then. Creation counts include potentially provisioned accounts and do not establish self-registration or the exact production deployment date. The 0031 migration-ledger timestamp is later than retained tokens and is not an onset date.
+
+**Customer follow-up:** the code fix cannot revive expired links. Jerry decides whether and whom to resend to; no resend, manual verification or customer-data mutation is authorized by this entry. Confirmation here is code/tests plus the exact live deployment, not a production verification-token redemption.
 
 ## PROBE RETURNED — 2026-09-30, production credentials, read only
 
