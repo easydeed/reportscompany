@@ -3411,8 +3411,18 @@ def process_consumer_report(self, report_id: str):
                 # LR-019: the send may have gone out; held, never resent.
                 held_for_review = False
 
+                # Which channel this run uses. A text that cannot be paid for
+                # becomes an email below (Jerry, 2026-12-11: never a free text).
                 if delivery_method == "sms" and consumer_phone:
+                    channel = "sms"
+                elif delivery_method == "email" and consumer_email:
+                    channel = "email"
+                else:
+                    channel = None
+
+                if channel == "sms":
                     from .sms import send as sms_send
+                    attempt_id = None
                     if sms_send.get_twilio_client() is None or not sms_send.TWILIO_PHONE_NUMBER:
                         # Nothing can be sent, so nothing is claimed or journalled.
                         _record_consumer_delivery_failure(
@@ -3433,6 +3443,24 @@ def process_consumer_report(self, report_id: str):
                             return {"ok": False, "report_id": report_id,
                                     "note": "another run holds this send, or its generation "
                                             "is current; not sent"}
+                        if attempt_id is consumer_delivery.NO_SMS_CREDIT:
+                            # The account's credits are spent (or all taken by
+                            # texts still in flight). Nothing was claimed or sent.
+                            if consumer_email:
+                                logger.warning("CONSUMER REPORT %s: no SMS credit; sending by email "
+                                               "instead", report_id)
+                                cur.execute("UPDATE consumer_reports SET delivery_method = 'email' "
+                                            "WHERE id = %s::uuid", (report_id,))
+                                conn.commit()
+                                channel = "email"
+                            else:
+                                _record_consumer_delivery_failure(
+                                    cur, report_id,
+                                    "not sent: the agent has no SMS credits for a text, and the "
+                                    "request has no email address to send it to instead",
+                                )
+                            attempt_id = None
+                    if attempt_id is not None:
                         my_attempt = attempt_id
                         sms_result = send_report_sms(
                             to_phone=consumer_phone,
@@ -3470,7 +3498,9 @@ def process_consumer_report(self, report_id: str):
                                     f"{sms_result.get('error') or 'no reason given'}"),
                             )
 
-                elif delivery_method == "email" and consumer_email:
+                # Its own `if`, not an `elif`: a text with no credit left falls
+                # through to here as an email.
+                if channel == "email":
                     logger.info(f"Email delivery via Resend (report URL: {report_url})")
                     resend_key = os.environ.get("RESEND_API_KEY", "")
                     if not resend_key:
@@ -3593,7 +3623,7 @@ def process_consumer_report(self, report_id: str):
                                     f"the email provider did not accept the message ({said})"),
                             )
 
-                else:
+                elif channel is None:
                     # D-032. Same claim, third trigger: no phone for SMS, no
                     # address for email, or a delivery_method this dispatch
                     # does not recognise. Nothing was sent and nothing could

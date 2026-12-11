@@ -39,6 +39,10 @@ logger = logging.getLogger(__name__)
 SENDING = "sending"
 NEEDS_REVIEW = "needs_review"
 
+# claim_sms's answer when the account cannot pay for the text (Jerry,
+# 2026-12-11: never a free text). Distinct from None ("not claimable").
+NO_SMS_CREDIT = object()
+
 # Same window as the scheduled-email path (tasks.DUPLICATE_SEND_WINDOW_MINUTES):
 # longer than task_time_limit (300 s), so a live attempt is never taken as
 # stale; shorter than the broker's visibility_timeout (900 s), so the acks_late
@@ -162,11 +166,38 @@ _CLAIM = f"""
 """
 
 
+def _sms_credit_left(cur, account_id) -> bool:
+    """Is there a credit for one more text, net of texts already claimed?
+
+    Locks the account row, so two runs for the same account decide one after the
+    other and the second sees the first's claim. A claimed text that is still
+    sending, or held because its outcome is unknown, has not been debited yet
+    (the debit waits for proof, LR-020) but may still be: it holds its credit.
+    """
+    cur.execute("SELECT COALESCE(sms_credits, 0) FROM accounts WHERE id = %s::uuid FOR UPDATE",
+                (str(account_id),))
+    row = cur.fetchone()
+    credits = row[0] if row else 0
+    cur.execute("""
+        SELECT count(*) FROM consumer_reports cr
+        JOIN sms_logs l ON l.id = cr.delivery_attempt_id
+        WHERE l.account_id = %s::uuid AND l.recipient_type = 'consumer'
+          AND cr.status IN (%s, %s) AND cr.consumer_sms_sent_at IS NULL
+    """, (str(account_id), SENDING, NEEDS_REVIEW))
+    return credits - cur.fetchone()[0] > 0
+
+
 def claim_sms(conn, report_id, generation_id, *, account_id, to_phone, from_phone, body):
-    """Claim the delivery as a text, journalling the exact message first. Returns the attempt id."""
+    """Claim the delivery as a text, journalling the exact message first.
+
+    Returns the attempt id; None when the report is not claimable; NO_SMS_CREDIT
+    when the account has no credit left for it (nothing claimed or journalled).
+    """
     attempt_id = uuid.uuid4()
     with conn.transaction():
         cur = conn.cursor()
+        if not _sms_credit_left(cur, account_id):
+            return NO_SMS_CREDIT
         cur.execute(_CLAIM, (SENDING, str(attempt_id), str(report_id), str(generation_id)))
         if cur.fetchone() is None:
             return None
