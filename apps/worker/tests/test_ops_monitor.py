@@ -558,12 +558,19 @@ def test_an_agent_refusal_counts_only_after_its_retries(cur):
     assert stuck(cur) == {f"consumer:{rid}"}                          # no retry came
 
 
-def homeowner_delivered(cur, *, phone="+15555550100"):
-    """A lead whose homeowner email the REAL writers recorded as sent."""
+def homeowner_delivered(cur, *, phone="+15555550100", sms_credits=None):
+    """A lead whose homeowner email the REAL writers recorded as sent.
+
+    `sms_credits` gives the agent a real account with that many credits: with
+    credits the notice is a text (needs a phone), without it is an email (0074).
+    """
     from worker import consumer_delivery as cd
-    agent = u()
+    agent, account = u(), u()
+    if sms_credits is not None:
+        cur.execute("INSERT INTO accounts (id, name, slug, account_type, plan_slug, sms_credits) "
+                    "VALUES (%s, 'Ops Test', %s, 'REGULAR', 'free', %s)", (account, f"ops-{account[:8]}", sms_credits))
     cur.execute("INSERT INTO users (id, account_id, email, phone) VALUES (%s, %s, %s, %s)",
-                (agent, u(), f"agent-{agent[:8]}@example.com", phone))
+                (agent, account, f"agent-{agent[:8]}@example.com", phone))
     rid, gen = consumer_row(cur, status="processing", agent_id=agent)
     attempt, _key = cd.claim_email(cur.connection, rid, gen, account_id=u(),
                                    to_email="homeowner@example.com", subject="Your report")
@@ -596,9 +603,11 @@ def test_an_agent_text_that_never_started_is_reported(cur):
 
 def test_an_unstarted_agent_text_is_not_reported_when_it_is_not_owed(cur):
     from worker import consumer_delivery as cd
-    no_phone = homeowner_delivered(cur, phone="  ")                   # no usable phone
+    # No usable phone, and credits, so the notice would be a text: not owed.
+    # (With no credits it is owed by email: test_consumer_sms_needs_credits.py.)
+    no_phone = homeowner_delivered(cur, phone="  ", sms_credits=5)
     delivered_ago(cur, no_phone, "20 minutes")
-    blank = homeowner_delivered(cur, phone=None)
+    blank = homeowner_delivered(cur, phone=None, sms_credits=5)
     delivered_ago(cur, blank, "20 minutes")
     assert stuck(cur) == set()
     skipped = homeowner_delivered(cur)                                # the writer's intentional skip

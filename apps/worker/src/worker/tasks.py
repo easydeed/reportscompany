@@ -2909,6 +2909,9 @@ def generate_consumer_report_pdf(report_id: str):
 def _notify_agent(report_id) -> dict:
     """Tell the agent about a delivered lead, once (LR-021, design §3.6).
 
+    By text while the account has SMS credits (the text itself is free), and by
+    email when it has none (Jerry, 2026-12-11; `_notify_agent_by_email`).
+
     Its own claim, journal row and outcome, on its own connection: it runs
     inline after the consumer's `sent` write, on any later run of a delivered
     report (a redelivery after the worker died between the stages, or a
@@ -2938,6 +2941,9 @@ def _notify_agent(report_id) -> dict:
             # sent, skipped, held, not yet delivered to the consumer, or a lead
             # too old for automatic recovery.
             return {"agent": status or "not eligible", "retryable": False}
+        if not consumer_delivery.agent_account_has_sms_credit(cur, report_id):
+            # Jerry, 2026-12-11: no SMS credits, so the notice goes by email.
+            return _notify_agent_by_email(conn, cur, report_id)
         if sms_send.get_twilio_client() is None or not sms_send.TWILIO_PHONE_NUMBER:
             consumer_delivery.settle_agent_without_claim(
                 cur, report_id, status="failed",
@@ -2984,6 +2990,73 @@ def _notify_agent(report_id) -> dict:
             text=consumer_failure_text(
                 f"the SMS provider did not accept the agent text: {result.get('error') or 'no reason given'}"))
         return {"agent": "failed", "retryable": state == SEND_RETRY}
+
+
+AGENT_EMAIL_SUBJECT = "New lead from your Home Value Page"
+
+
+def _notify_agent_by_email(conn, cur, report_id) -> dict:
+    """The agent's lead notice by email, for an account with no SMS credits.
+
+    The same rules as the text: its own claim and journal row before the call,
+    evidence only on the provider's acceptance, an unknown outcome held and
+    never resent, a refusal released for the notice's own retry.
+    """
+    resend_key = os.environ.get("RESEND_API_KEY", "")
+    if not resend_key:
+        consumer_delivery.settle_agent_without_claim(
+            cur, report_id, status="failed",
+            text="the account has no SMS credits, and RESEND_API_KEY is not configured, "
+                 "so no agent email was attempted")
+        return {"agent": "failed", "retryable": False}
+    claimed = consumer_delivery.claim_agent_email(conn, report_id, subject=AGENT_EMAIL_SUBJECT)
+    if claimed is None:
+        return {"agent": "not claimed", "retryable": False}
+    attempt_id, to_email, account_id, key, row = claimed
+    _addr, _acct, property_data, addr, city, state, zip_code, lead_phone, lead_email = row
+    body = agent_notification_body(
+        property_address=f"{addr}, {city}, {state} {zip_code}",
+        lead_name=requester_name(property_data) or None,
+        consumer_phone=lead_phone,
+        consumer_email=lead_email,
+    )
+    from .email.transactional import _email_base, _plain
+    import html as _html_mod
+    content = "<p>" + _html_mod.escape(body).replace("\n", "<br>") + "</p>"
+    reason = "Sent by email because your account has no SMS credits for lead texts."
+    request = {
+        "url": "https://api.resend.com/emails",
+        "headers": {"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json",
+                    "Idempotency-Key": key},
+        "json": {
+            "from": os.environ.get("EMAIL_FROM_ADDRESS", "TrendyReports <noreply@trendyreports.io>"),
+            "to": [to_email],
+            "subject": AGENT_EMAIL_SUBJECT,
+            "html": _email_base(content, preheader="A new lead asked for a home value report.",
+                                reason=reason),
+            "text": _plain(content) + "\n" + reason + "\n",
+        },
+    }
+    resp, error = _post_consumer_email(request)
+    state_ = email_outcome(getattr(resp, "status_code", None), error)
+    said = _resend_said(resp, error)
+    if state_ == SEND_SENT:
+        consumer_delivery.record_agent_email_sent(
+            conn, report_id, attempt_id, account_id=account_id,
+            response_code=getattr(resp, "status_code", None), provider_message_id=_resend_email_id(resp))
+        logger.info("Agent notification emailed for report %s", report_id)
+        return {"agent": "sent", "retryable": False}
+    if state_ == SEND_UNKNOWN:
+        consumer_delivery.hold_agent_attempt(
+            conn, report_id, attempt_id, channel="email", account_id=account_id,
+            text=consumer_failure_text(
+                f"the email provider's answer about the agent email is unknown ({said}); it may "
+                "have been delivered, so it was not sent again. Needs operator review."))
+        return {"agent": "needs_review", "retryable": False}
+    consumer_delivery.release_agent_refused(
+        conn, report_id, attempt_id, channel="email", account_id=account_id,
+        text=consumer_failure_text(f"the email provider did not accept the agent email ({said})"))
+    return {"agent": "failed", "retryable": state_ == SEND_RETRY}
 
 
 def _schedule_agent_retry(report_id, attempt: int = 0):
@@ -3411,8 +3484,18 @@ def process_consumer_report(self, report_id: str):
                 # LR-019: the send may have gone out; held, never resent.
                 held_for_review = False
 
+                # Which channel this run uses. A text that cannot be paid for
+                # becomes an email below (Jerry, 2026-12-11: never a free text).
                 if delivery_method == "sms" and consumer_phone:
+                    channel = "sms"
+                elif delivery_method == "email" and consumer_email:
+                    channel = "email"
+                else:
+                    channel = None
+
+                if channel == "sms":
                     from .sms import send as sms_send
+                    attempt_id = None
                     if sms_send.get_twilio_client() is None or not sms_send.TWILIO_PHONE_NUMBER:
                         # Nothing can be sent, so nothing is claimed or journalled.
                         _record_consumer_delivery_failure(
@@ -3433,6 +3516,24 @@ def process_consumer_report(self, report_id: str):
                             return {"ok": False, "report_id": report_id,
                                     "note": "another run holds this send, or its generation "
                                             "is current; not sent"}
+                        if attempt_id is consumer_delivery.NO_SMS_CREDIT:
+                            # The account's credits are spent (or all taken by
+                            # texts still in flight). Nothing was claimed or sent.
+                            if consumer_email:
+                                logger.warning("CONSUMER REPORT %s: no SMS credit; sending by email "
+                                               "instead", report_id)
+                                cur.execute("UPDATE consumer_reports SET delivery_method = 'email' "
+                                            "WHERE id = %s::uuid", (report_id,))
+                                conn.commit()
+                                channel = "email"
+                            else:
+                                _record_consumer_delivery_failure(
+                                    cur, report_id,
+                                    "not sent: the agent has no SMS credits for a text, and the "
+                                    "request has no email address to send it to instead",
+                                )
+                            attempt_id = None
+                    if attempt_id is not None:
                         my_attempt = attempt_id
                         sms_result = send_report_sms(
                             to_phone=consumer_phone,
@@ -3470,7 +3571,9 @@ def process_consumer_report(self, report_id: str):
                                     f"{sms_result.get('error') or 'no reason given'}"),
                             )
 
-                elif delivery_method == "email" and consumer_email:
+                # Its own `if`, not an `elif`: a text with no credit left falls
+                # through to here as an email.
+                if channel == "email":
                     logger.info(f"Email delivery via Resend (report URL: {report_url})")
                     resend_key = os.environ.get("RESEND_API_KEY", "")
                     if not resend_key:
@@ -3593,7 +3696,7 @@ def process_consumer_report(self, report_id: str):
                                     f"the email provider did not accept the message ({said})"),
                             )
 
-                else:
+                elif channel is None:
                     # D-032. Same claim, third trigger: no phone for SMS, no
                     # address for email, or a delivery_method this dispatch
                     # does not recognise. Nothing was sent and nothing could

@@ -1,7 +1,7 @@
 "use client"
 
 import { useMemo, useRef } from "react"
-import CmaFunnel, { CmaLookupLimit, type Agent, type Lead, type Record_, type Suggestion } from "./cma-funnel"
+import CmaFunnel, { CmaLookupLimit, CmaSmsUnavailable, type Agent, type Lead, type Record_, type Suggestion } from "./cma-funnel"
 import { ensureGooglePlaces, parseAddressComponents } from "@/hooks/useGooglePlaces"
 import { cmaRequestBody, cmaSearchBody, storedProperty, type StoredProperty } from "@/lib/cma-lead"
 
@@ -12,6 +12,7 @@ export type CmaAgentSource = {
   phone: string | null
   photo_url: string | null
   theme_color: string
+  sms_available: boolean
 }
 
 function toRecord(property: StoredProperty): Record_ {
@@ -140,6 +141,12 @@ export function CmaExperience({
           consentText: lead.consentText,
         })),
       })
+      if (res.status === 409) {
+        const body = await res.json().catch(() => null)
+        if (body?.detail?.code === "sms_unavailable") {
+          throw new CmaSmsUnavailable(typeof body.detail.message === "string" ? body.detail.message : "")
+        }
+      }
       if (!res.ok) throw new Error("request failed")
       return {}
     },
@@ -152,6 +159,7 @@ export function CmaExperience({
     phone: source.phone ?? "",
     photoUrl: source.photo_url,
     color: source.theme_color,
+    smsAvailable: source.sms_available,
   }
 
   return (

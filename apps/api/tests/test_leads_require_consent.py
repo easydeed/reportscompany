@@ -32,8 +32,10 @@ def agent():
     account, user, report = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
     code, agent_code = f"c{tag}"[:8], f"a{tag}"[:8]
     with psycopg.connect(DB_URL) as conn:
-        conn.execute("INSERT INTO accounts (id, name, slug, account_type, plan_slug) "
-                     "VALUES (%s, 'Consent Test', %s, 'REGULAR', 'free')", (account, f"consent-{tag}"))
+        # SMS credits: the Home Value Page tests ask for a text, which needs
+        # one (Jerry, 2026-12-11; test_cma_sms_needs_credits.py).
+        conn.execute("INSERT INTO accounts (id, name, slug, account_type, plan_slug, sms_credits) "
+                     "VALUES (%s, 'Consent Test', %s, 'REGULAR', 'free', 5)", (account, f"consent-{tag}"))
         conn.execute("INSERT INTO users (id, account_id, email, first_name, last_name, agent_code) "
                      "VALUES (%s, %s, %s, 'Dana', 'Ortiz', %s)",
                      (user, account, f"agent-{tag}@example.com", agent_code))

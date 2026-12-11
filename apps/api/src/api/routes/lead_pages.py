@@ -46,6 +46,9 @@ class AgentLandingPageInfo(BaseModel):
     # form must short-circuit instead of creating a real lead. Set only
     # by the special agent_code "demo".
     is_demo: bool = False
+    # Jerry, 2026-12-11: the page offers a text only while the agent's account
+    # has SMS credits; otherwise the visitor is offered email only.
+    sms_available: bool = False
 
 
 class PropertySearchRequest(BaseModel):
@@ -194,6 +197,7 @@ async def get_landing_page_info(
             logo_url=None,
             website_url=None,
             is_demo=True,
+            sms_available=True,
         )
 
     with db_conn() as (conn, cur):
@@ -210,6 +214,8 @@ async def get_landing_page_info(
         
         primary = agent.get("primary_color") or agent.get("landing_page_theme_color") or "#8B5CF6"
         accent = agent.get("accent_color") or primary
+        cur.execute("SELECT COALESCE(sms_credits, 0) FROM accounts WHERE id = %s", (agent.get("account_id"),))
+        credit_row = cur.fetchone()
 
         return AgentLandingPageInfo(
             name=agent.get("full_name", ""),
@@ -225,6 +231,7 @@ async def get_landing_page_info(
             accent_color=accent,
             logo_url=agent.get("logo_url"),
             website_url=agent.get("website_url"),
+            sms_available=bool(credit_row and credit_row[0] > 0),
         )
 
 
@@ -332,7 +339,21 @@ async def request_report(
             (account_id,)
         )
         result = cur.fetchone()
-        sms_credits = result[0] if result else 0
+        sms_credits = (result[0] if result else 0) or 0
+
+        # Jerry, 2026-12-11: never a free text. The page hides the text option
+        # at 0 credits; a request that arrives as a text anyway (an old page,
+        # or credits spent since it loaded) goes by email when it carries an
+        # address, and is otherwise refused so the page can ask for one. The
+        # worker checks again, under a lock, before it sends (consumer_delivery).
+        if payload.delivery_method == "sms" and sms_credits <= 0:
+            if payload.email:
+                payload.delivery_method = "email"
+            else:
+                raise HTTPException(status_code=409, detail={
+                    "code": "sms_unavailable",
+                    "message": "Texting isn't available right now. Enter your email and we'll send your report there.",
+                })
         
         ip = request.client.host if request.client else None
         if ip:
