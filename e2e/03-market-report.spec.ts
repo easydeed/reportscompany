@@ -30,7 +30,7 @@ function downloadsIn(context: BrowserContext): string[] {
 }
 
 test("J3: a market report is generated, its PDF downloads, and its share link opens signed out", async (
-  { page, context, browser, request }, info) => {
+  { page, context, newGuardedContext, request }, info) => {
   test.setTimeout(180_000);
   await resetInbox(request);
   const token = await loginToApi(request, "regular");
@@ -84,13 +84,10 @@ test("J3: a market report is generated, its PDF downloads, and its share link op
   await page.goto("/app/reports");
   const href = await page.getByRole("link", { name: "Share" }).first().getAttribute("href");
   expect(href).toBe(`/social/${reportId}`);
-  const visitor = await browser.newContext();
-  try {
-    const shared = await visitor.newPage();
-    const res = await shared.goto(href!);
-    expect(res?.status()).toBe(200);
-    await expect(shared.locator("body")).toContainText(AREA);
-  } finally {
-    await visitor.close();
-  }
+  // A fresh, signed-out context, behind the same egress guard as every other.
+  const visitor = await newGuardedContext();
+  const shared = await visitor.newPage();
+  const res = await shared.goto(href!);
+  expect(res?.status()).toBe(200);
+  await expect(shared.locator("body")).toContainText(AREA);
 });

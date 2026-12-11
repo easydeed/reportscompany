@@ -4,7 +4,7 @@
 // database is read. Never waived (§2.6): no test.fail() in this file.
 import { randomUUID } from "node:crypto";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { test, expect } from "./support/test";
+import { test, expect, knownDefect } from "./support/test";
 import { apiUrl, loginToApi } from "./support/identities";
 import { inbox, linkFrom, resetInbox } from "./support/inbox";
 
@@ -145,11 +145,10 @@ test("J1: a made-up verification token is refused", async ({ request }) => {
   expect(res.status()).toBe(400);
 });
 
-// §2.6: a known open defect, isolated. Only this test carries test.fail(); J1 above
-// passes without depending on it. When D-336 is fixed this turns red, and the
+// §2.6: a known open defect, isolated. Only this test's last assertion is waived
+// (knownDefect, after sign-up succeeded); J1 above passes without depending on it. When D-336 is fixed this turns red, and the
 // marker comes off.
 test("D-336: the name typed at sign-up is shown as the user's name", async ({ page }) => {
-  test.fail(true, "D-336: POST /auth/register stores the name only as the account name");
   const id = randomUUID().slice(0, 8);
   const first = `Named${id}`;
   await page.goto("/register");
@@ -159,5 +158,9 @@ test("D-336: the name typed at sign-up is shown as the user's name", async ({ pa
   await page.locator("#reg-password").fill(`e2e-${randomUUID()}`);
   await page.locator('button[type="submit"]').click();
   await page.waitForURL((u) => u.pathname.startsWith("/app"), { timeout: 30_000 });
-  await expect(page.getByRole("button", { name: new RegExp(`${first} Person`) })).toBeVisible({ timeout: 5_000 });
+  // Signed up and signed in: only the defect's own assertion is waived.
+  await expect(page.getByRole("button", { name: / Agent$/ })).toBeVisible();
+  await knownDefect("D-336", "POST /auth/register stores the name only as the account name", async () => {
+    await expect(page.getByRole("button", { name: new RegExp(`${first} Person`) })).toBeVisible({ timeout: 5_000 });
+  });
 });

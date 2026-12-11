@@ -138,6 +138,15 @@ jobs:
       - name: Install Chromium for the journey runner
         run: pnpm exec playwright install --with-deps chromium
 
+      # The harness fails when it should (Codex review of #350): a setup failure
+      # before a known-defect marker stays red, only the defect's assertion is
+      # waived, and an unexpected host from a signed-out visitor context fails
+      # the test. Inside the namespace, so the direct-connection check runs too.
+      - name: Harness self-test inside the isolated namespace
+        run: |
+          sudo -E env "PATH=$PATH" .venv/bin/python scripts/e2e/netns.py --user "$USER" -- \
+            .venv/bin/python scripts/e2e/selftest.py
+
       # §6: J1 auth, J2 onboarding, J3 market report, J5 lead capture and J10 every
       # role's boundaries, through the real pages and API, in one stack run.
       - name: Journeys inside the isolated namespace

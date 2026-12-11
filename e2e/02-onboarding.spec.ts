@@ -8,7 +8,7 @@
 // (§2.6); nothing else in this file depends on it.
 import { randomUUID } from "node:crypto";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { test, expect } from "./support/test";
+import { test, expect, knownDefect } from "./support/test";
 import { apiUrl } from "./support/identities";
 
 type Onboarding = { is_dismissed: boolean; completed_count: number; total_count: number;
@@ -79,13 +79,18 @@ test("J2: Skip for now dismisses onboarding, it stays dismissed, and Re-run brin
   expect(reset.is_dismissed).toBe(false);
 });
 
-// §2.6: a known open defect, isolated. Only this test carries test.fail().
+// §2.6: a known open defect, isolated. Only its last assertion is waived (knownDefect).
 test("D-254: a new agent's dashboard offers onboarding", async ({ page }) => {
-  test.fail(true, "D-254 [JERRY]: the dashboard redesign dropped DashboardOnboarding; nothing links to /app/get-started");
   await signUp(page);
-  await page.goto("/app");
+  const res = await page.goto("/app");
+  expect(res?.status()).toBe(200);
   await page.waitForLoadState("networkidle");
-  const offered = page.url().includes("/app/get-started")
-    || (await page.locator('a[href="/app/get-started"]').count()) > 0;
-  expect(offered).toBe(true);
+  expect(new URL(page.url()).pathname.startsWith("/app")).toBe(true);
+  // Signed up and on the dashboard: only the defect's own assertion is waived.
+  await knownDefect("D-254 [JERRY]", "the dashboard redesign dropped DashboardOnboarding; nothing links to /app/get-started",
+    async () => {
+      const offered = page.url().includes("/app/get-started")
+        || (await page.locator('a[href="/app/get-started"]').count()) > 0;
+      expect(offered).toBe(true);
+    });
 });
