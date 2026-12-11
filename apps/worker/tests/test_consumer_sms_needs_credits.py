@@ -42,6 +42,11 @@ def account(db):
 
     class Account:
         id = acc
+        agent_email = f"agent-{tag}@example.com"
+
+        def agent_phone(self, phone):
+            with psycopg.connect(db) as conn:
+                conn.execute("UPDATE users SET phone = %s WHERE id = %s", (phone, user))
 
         def credits(self, n=None):
             with psycopg.connect(db) as conn:
@@ -107,7 +112,7 @@ def test_no_credit_and_an_email_address_goes_by_email_and_spends_nothing(tasks, 
     assert _consumer_texts(fake) == [], "a text was sent with no credit to pay for it"
     status, method, sms_at, email_at, _ = _state(db, rid)
     assert (status, method, sms_at, email_at) == ("sent", "email", False, True)
-    assert resend == [EMAIL]
+    assert resend == [EMAIL, account.agent_email], "the visitor, then the agent's notice"
     assert account.credits() == 0
 
 
@@ -172,3 +177,105 @@ def test_a_text_held_for_review_keeps_its_credit(tasks, account, resend, db, mon
     assert _consumer_texts(fake) == [], "the held text's credit was spent on another text"
     assert _state(db, rid)[:2] == ("sent", "email")
     assert len(lost.calls) == 1
+
+
+# ── The agent's lead notice: a text with credits, an email without (0074) ────
+
+def _agent(db, rid):
+    with psycopg.connect(db) as conn:
+        return conn.execute("SELECT agent_notify_status, agent_sms_sent_at IS NOT NULL, "
+                            "agent_email_sent_at IS NOT NULL, agent_email_id, agent_notify_attempt_id "
+                            "FROM consumer_reports WHERE id = %s", (rid,)).fetchone()
+
+
+def test_with_no_credits_the_agent_is_told_by_email_and_nothing_is_texted(
+        tasks, account, resend, db, monkeypatch):
+    fake = _twilio(monkeypatch, _sent)
+    rid = account.report(email=EMAIL)
+    result = _run(tasks, rid)
+    assert fake.calls == [], "a text went out from an account with no credits"
+    assert resend == [EMAIL, account.agent_email], resend
+    status, sms_at, email_at, email_id, _ = _agent(db, rid)
+    assert (status, sms_at, email_at, email_id) == ("sent", False, True, "em_2")
+    assert result.get("agent") == "sent"
+    with psycopg.connect(db) as conn:
+        conn.execute("SELECT set_config('app.current_account_id', %s, false)", (account.id,))
+        journal = conn.execute("SELECT status, to_emails, idempotency_key FROM email_log "
+                               "WHERE report_id = %s AND idempotency_key LIKE 'agent-lead:%%'", (rid,)).fetchall()
+    assert [(j[0], j[1]) for j in journal] == [("sent", [account.agent_email])], journal
+    assert account.credits() == 0
+
+
+def test_with_credits_the_agent_is_still_texted(tasks, account, db, monkeypatch):
+    fake = _twilio(monkeypatch, _sent)
+    account.credits(2)
+    rid = account.report()
+    _run(tasks, rid)
+    assert any(c.endswith("2135550100") for c in fake.calls), fake.calls
+    status, sms_at, email_at, *_ = _agent(db, rid)
+    assert (status, sms_at, email_at) == ("sent", True, False)
+    assert account.credits() == 1, "the visitor's text spends one; the agent's text is free (LR-021)"
+
+
+def test_an_agent_with_no_phone_and_no_credits_is_still_told(tasks, account, resend, db, monkeypatch):
+    _twilio(monkeypatch, _sent)
+    account.agent_phone(None)
+    rid = account.report(email=EMAIL)
+    _run(tasks, rid)
+    assert account.agent_email in resend
+    assert _agent(db, rid)[:3] == ("sent", False, True)
+
+
+def test_an_unknown_agent_email_is_held_and_never_sent_again(tasks, account, db, monkeypatch):
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_not_a_real_key_123456")
+    _twilio(monkeypatch, _sent)
+    sent = []
+
+    def post(url, **k):
+        to = k["json"]["to"][0]
+        sent.append(to)
+        if to == account.agent_email:
+            raise TimeoutError("read timed out")
+        return Resp(200, "em_visitor")
+    monkeypatch.setattr(tasks.httpx, "post", post)
+    rid = account.report(email=EMAIL)
+    _run(tasks, rid)
+    assert _agent(db, rid)[0] == "needs_review"
+    tasks._notify_agent(rid)
+    tasks.process_consumer_report.apply(args=[rid]).get(propagate=False)
+    assert sent.count(account.agent_email) == 1, "an agent email that may have gone out was sent again"
+
+
+def test_an_operator_records_a_held_agent_email_as_sent(tasks, account, db, monkeypatch):
+    from worker import consumer_delivery
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_not_a_real_key_123456")
+    _twilio(monkeypatch, _sent)
+
+    def post(url, **k):
+        if k["json"]["to"][0] == account.agent_email:
+            raise TimeoutError("read timed out")
+        return Resp(200, "em_visitor")
+    monkeypatch.setattr(tasks.httpx, "post", post)
+    rid = account.report(email=EMAIL)
+    _run(tasks, rid)
+    attempt = _agent(db, rid)[4]
+    with psycopg.connect(db, autocommit=True) as conn:
+        consumer_delivery.resolve_sent(conn, rid, stage="agent", attempt_id=attempt,
+                                       provider_id="em_found", evidence="Resend log shows delivered",
+                                       operator="ops")
+    status, sms_at, email_at, email_id, _ = _agent(db, rid)
+    assert (status, sms_at, email_at, email_id) == ("sent", False, True, "em_found")
+
+
+def test_the_monitor_sees_an_email_notice_that_never_started(tasks, account, db):
+    """The homeowner got the report, then the run died before the agent's notice
+    was claimed. A text needs a phone, so the monitor only watched agents with
+    one; an agent with no credits is told by email and may have no phone."""
+    from worker import ops_signals
+    account.agent_phone(None)
+    rid = account.report(email=EMAIL)
+    with psycopg.connect(db, autocommit=True) as conn:
+        conn.execute("UPDATE consumer_reports SET status = 'sent', delivery_method = 'email', "
+                     "consumer_email_sent_at = NOW() - interval '2 hours' WHERE id = %s", (rid,))
+        flagged = ops_signals.consumer_delivery_stuck(conn.cursor()).identities
+    assert f"consumer:{rid}" in flagged, flagged

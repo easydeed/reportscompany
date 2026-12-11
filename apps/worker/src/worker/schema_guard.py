@@ -32,7 +32,7 @@ import logging
 import os
 import sys
 
-REQUIRED_MIGRATION = "0073_single_subscription_checkout.sql"
+REQUIRED_MIGRATION = "0074_agent_lead_notice_email.sql"
 
 logger = logging.getLogger("schema_guard")
 

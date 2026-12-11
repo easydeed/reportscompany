@@ -508,7 +508,7 @@ def _journal_attempt(cur, report_id, stage, attempt_id):
         FROM sms_logs WHERE id = %s::uuid
     """, (str(attempt_id),))
     row = cur.fetchone()
-    if row is None and stage == "consumer":
+    if row is None:
         # email_log has row-level security on the account. Look under the
         # report's account; a row filed under another account is not found,
         # which refuses the resolution rather than guessing.
@@ -517,10 +517,13 @@ def _journal_attempt(cur, report_id, stage, attempt_id):
             FROM consumer_reports cr JOIN users u ON u.id = cr.agent_id
             WHERE cr.id = %s::uuid
         """, (str(report_id),))
+        # The agent's emailed notice (0074) is keyed "agent-lead:…"; the
+        # homeowner's report "consumer-report:…".
         cur.execute("""
-            SELECT 'email', account_id, report_id, 'consumer'
+            SELECT 'email', account_id, report_id,
+                   CASE WHEN idempotency_key LIKE %s THEN 'agent' ELSE 'consumer' END
             FROM email_log WHERE id = %s::uuid
-        """, (str(attempt_id),))
+        """, (AGENT_EMAIL_KEY_PREFIX + "%", str(attempt_id)))
         row = cur.fetchone()
     if row is None:
         raise ResolutionRefused(f"no journal row for attempt {attempt_id} on report {report_id}")
@@ -570,12 +573,14 @@ def resolve_sent(conn, report_id, *, stage, attempt_id, provider_id, evidence, o
                 cur.execute("UPDATE accounts SET sms_credits = GREATEST(sms_credits - 1, 0) "
                             "WHERE id = %s::uuid", (str(account_id),))
         else:
+            at, pid = (("agent_sms_sent_at", "agent_sms_sid") if channel == "sms"
+                       else ("agent_email_sent_at", "agent_email_id"))
             cur.execute(f"""
                 UPDATE consumer_reports
-                SET {c['status']} = 'sent', agent_sms_sent_at = COALESCE(%s::timestamptz, NOW()),
-                    agent_sms_sid = %s, {c['error']} = NULL
+                SET {c['status']} = 'sent', {at} = COALESCE(%s::timestamptz, NOW()),
+                    {pid} = %s, {c['error']} = NULL
                 WHERE id = %s::uuid AND {c['status']} = %s AND {c['attempt']} = %s::uuid
-                  AND agent_sms_sent_at IS NULL
+                  AND {AGENT_NO_EVIDENCE}
                 RETURNING id
             """, (sent_at, provider_id, str(report_id), NEEDS_REVIEW, str(attempt_id)))
             if cur.fetchone() is None:
@@ -598,7 +603,7 @@ def resolve_not_sent(conn, report_id, *, stage, attempt_id, evidence, operator):
     with conn.transaction():
         cur = conn.cursor()
         channel, account_id = _journal_attempt(cur, report_id, stage, attempt_id)
-        guard = _NO_EVIDENCE if stage == "consumer" else "agent_sms_sent_at IS NULL"
+        guard = _NO_EVIDENCE if stage == "consumer" else AGENT_NO_EVIDENCE
         cur.execute(f"""
             UPDATE consumer_reports
             SET {c['status']} = 'failed', {c['error']} = %s,
@@ -692,9 +697,11 @@ def fail_pdf_generation(cur, report_id, claim_id, text) -> bool:
 
 # ── The agent's new-lead text (LR-021, §3.6) ─────────────────────────────────
 #
-# Its own claim, journal row, evidence (`agent_sms_sent_at`) and outcome, using
-# the same rules as the consumer stage. It never changes the consumer's status
-# and never spends a credit. An unknown outcome is held, never resent.
+# Its own claim, journal row, evidence (`agent_sms_sent_at`, or for an account
+# with no SMS credits `agent_email_sent_at`: Jerry, 2026-12-11, migration 0074)
+# and outcome, using the same rules as the consumer stage. It never changes the
+# consumer's status and never spends a credit. An unknown outcome is held, never
+# resent.
 
 # Automatic recovery is for a lead that is still fresh. The ticket's rollout:
 # "Historical notification replay needs a bounded reviewed list and approved
@@ -702,9 +709,19 @@ def fail_pdf_generation(cur, report_id, claim_id, text) -> bool:
 # delivered weeks ago would text its agent about a stale lead.
 AGENT_RECOVERY_HOURS = int(os.getenv("AGENT_NOTIFY_RECOVERY_HOURS", "24"))
 
+# The notice's evidence is a text's OR (Jerry, 2026-12-11; migration 0074) an
+# email's, for an account with no SMS credits. Every agent guard uses both.
+AGENT_NO_EVIDENCE = "agent_sms_sent_at IS NULL AND agent_email_sent_at IS NULL"
+AGENT_EMAIL_KEY_PREFIX = "agent-lead:"
+
+
+def agent_email_idempotency_key(report_id, attempt_id) -> str:
+    return f"{AGENT_EMAIL_KEY_PREFIX}{report_id}:{attempt_id}"
+
+
 _AGENT_ELIGIBLE = """
       (cr.consumer_sms_sent_at IS NOT NULL OR cr.consumer_email_sent_at IS NOT NULL)
-  AND cr.agent_sms_sent_at IS NULL
+  AND cr.agent_sms_sent_at IS NULL AND cr.agent_email_sent_at IS NULL
   AND (cr.agent_notify_status IS NULL OR cr.agent_notify_status = 'failed')
   AND GREATEST(cr.consumer_sms_sent_at, cr.consumer_email_sent_at)
         > NOW() - make_interval(hours => %(recovery_hours)s)
@@ -730,7 +747,7 @@ def hold_stale_agent_claim(cur, report_id, text):
         WHERE id = %s::uuid AND agent_notify_status = %s
           AND (agent_notify_claimed_at IS NULL
                OR agent_notify_claimed_at < NOW() - make_interval(mins => %s))
-          AND agent_sms_sent_at IS NULL
+          AND agent_sms_sent_at IS NULL AND agent_email_sent_at IS NULL
         RETURNING agent_notify_attempt_id
     """, (NEEDS_REVIEW, text, str(report_id), SENDING, CLAIM_WINDOW_MINUTES))
     row = cur.fetchone()
@@ -796,7 +813,7 @@ def record_agent_sent(conn, report_id, attempt_id, *, sid) -> bool:
             UPDATE consumer_reports
             SET agent_notify_status = 'sent', agent_sms_sent_at = NOW(), agent_sms_sid = %s,
                 agent_notify_error = NULL
-            WHERE id = %s::uuid AND agent_sms_sent_at IS NULL
+            WHERE id = %s::uuid AND agent_sms_sent_at IS NULL AND agent_email_sent_at IS NULL
             RETURNING id
         """, (sid, str(report_id)))
         recorded = cur.fetchone() is not None
@@ -809,8 +826,79 @@ def record_agent_sent(conn, report_id, attempt_id, *, sid) -> bool:
     return recorded
 
 
-def release_agent_refused(conn, report_id, attempt_id, *, text) -> bool:
-    """Twilio refused the agent text, so nothing was sent: `failed`, claim released."""
+def agent_account_has_sms_credit(cur, report_id) -> bool:
+    """Does the agent's account have an SMS credit? Its lead notice is a text if so,
+    an email if not (Jerry, 2026-12-11). The notice itself never spends one."""
+    cur.execute("""
+        SELECT COALESCE(a.sms_credits, 0) FROM consumer_reports cr
+        JOIN users u ON u.id = cr.agent_id JOIN accounts a ON a.id = u.account_id
+        WHERE cr.id = %s::uuid
+    """, (str(report_id),))
+    row = cur.fetchone()
+    return bool(row and row[0] > 0)
+
+
+def claim_agent_email(conn, report_id, *, subject):
+    """Claim the agent's lead notice as an EMAIL, to the agent's CURRENT address.
+
+    For an account with no SMS credits (Jerry, 2026-12-11). Same claim as the
+    text (status, attempt id, claim time) and the same eligibility; the journal
+    row is in email_log, written before the call, keyed so an operator's tools
+    know it as the agent stage. Returns (attempt_id, to_email, account_id,
+    idempotency key, claimed row) or None if not eligible or the agent has no
+    email address.
+    """
+    attempt_id = uuid.uuid4()
+    key = agent_email_idempotency_key(report_id, attempt_id)
+    with conn.transaction():
+        cur = conn.cursor()
+        cur.execute(f"""
+            UPDATE consumer_reports cr
+            SET agent_notify_status = %(sending)s, agent_notify_claimed_at = NOW(),
+                agent_notify_attempt_id = %(attempt)s::uuid, agent_notify_error = NULL
+            FROM users u
+            WHERE cr.id = %(rid)s::uuid AND u.id = cr.agent_id
+              AND NULLIF(btrim(u.email), '') IS NOT NULL
+              AND {_AGENT_ELIGIBLE}
+            RETURNING u.email, u.account_id, cr.property_data, cr.property_address, cr.property_city,
+                      cr.property_state, cr.property_zip, cr.consumer_phone, cr.consumer_email
+        """, {"sending": SENDING, "attempt": str(attempt_id), "rid": str(report_id),
+              "recovery_hours": AGENT_RECOVERY_HOURS})
+        row = cur.fetchone()
+        if row is None:
+            return None
+        to_email, account_id = row[0].strip(), row[1]
+        cur.execute("SELECT set_config('app.current_account_id', %s, true)", (str(account_id),))
+        cur.execute("""
+            INSERT INTO email_log (id, account_id, report_id, provider, to_emails, subject,
+                                   status, idempotency_key)
+            VALUES (%s::uuid, %s::uuid, %s::uuid, 'resend', ARRAY[%s], %s, 'sending', %s)
+        """, (str(attempt_id), str(account_id), str(report_id), to_email, subject, key))
+    return attempt_id, to_email, account_id, key, row
+
+
+def record_agent_email_sent(conn, report_id, attempt_id, *, account_id, response_code,
+                            provider_message_id) -> bool:
+    """The provider accepted the agent's emailed notice. Evidence only where NULL. No credit."""
+    with conn.transaction():
+        cur = conn.cursor()
+        cur.execute(f"""
+            UPDATE consumer_reports
+            SET agent_notify_status = 'sent', agent_email_sent_at = NOW(), agent_email_id = %s,
+                agent_notify_error = NULL
+            WHERE id = %s::uuid AND {AGENT_NO_EVIDENCE}
+            RETURNING id
+        """, (provider_message_id, str(report_id)))
+        recorded = cur.fetchone() is not None
+    _journal(conn, """
+        UPDATE email_log SET status = 'sent', response_code = %s, provider_message_id = %s, error = NULL
+        WHERE id = %s::uuid
+    """, (response_code, provider_message_id, str(attempt_id)), account_id=account_id)
+    return recorded
+
+
+def release_agent_refused(conn, report_id, attempt_id, *, text, channel="sms", account_id=None) -> bool:
+    """The provider refused the agent notice, so nothing was sent: `failed`, claim released."""
     with conn.transaction():
         cur = conn.cursor()
         cur.execute("""
@@ -818,27 +906,35 @@ def release_agent_refused(conn, report_id, attempt_id, *, text) -> bool:
             SET agent_notify_status = 'failed', agent_notify_error = %s,
                 agent_notify_attempt_id = NULL, agent_notify_claimed_at = NULL
             WHERE id = %s::uuid AND agent_notify_status = %s AND agent_notify_attempt_id = %s::uuid
-              AND agent_sms_sent_at IS NULL
+              AND agent_sms_sent_at IS NULL AND agent_email_sent_at IS NULL
             RETURNING id
         """, (text, str(report_id), SENDING, str(attempt_id)))
         owned = cur.fetchone() is not None
-    _journal(conn, "UPDATE sms_logs SET status = 'failed', error_message = %s WHERE id = %s::uuid",
-             (text, str(attempt_id)))
+    if channel == "email":
+        _journal(conn, "UPDATE email_log SET status = 'failed', error = %s WHERE id = %s::uuid",
+                 (text, str(attempt_id)), account_id=account_id)
+    else:
+        _journal(conn, "UPDATE sms_logs SET status = 'failed', error_message = %s WHERE id = %s::uuid",
+                 (text, str(attempt_id)))
     return owned
 
 
-def hold_agent_attempt(conn, report_id, attempt_id, *, text) -> bool:
-    """The agent text's outcome is unknown: held for an operator, never resent."""
+def hold_agent_attempt(conn, report_id, attempt_id, *, text, channel="sms", account_id=None) -> bool:
+    """The agent notice's outcome is unknown: held for an operator, never resent."""
     with conn.transaction():
         cur = conn.cursor()
         cur.execute("""
             UPDATE consumer_reports SET agent_notify_status = %s, agent_notify_error = %s
             WHERE id = %s::uuid AND agent_notify_status = %s AND agent_notify_attempt_id = %s::uuid
-              AND agent_sms_sent_at IS NULL
+              AND agent_sms_sent_at IS NULL AND agent_email_sent_at IS NULL
             RETURNING id
         """, (NEEDS_REVIEW, text, str(report_id), SENDING, str(attempt_id)))
         owned = cur.fetchone() is not None
-    _journal(conn, "UPDATE sms_logs SET error_message = %s WHERE id = %s::uuid", (text, str(attempt_id)))
+    if channel == "email":
+        _journal(conn, "UPDATE email_log SET error = %s WHERE id = %s::uuid",
+                 (text, str(attempt_id)), account_id=account_id)
+    else:
+        _journal(conn, "UPDATE sms_logs SET error_message = %s WHERE id = %s::uuid", (text, str(attempt_id)))
     if owned:
         logger.critical("AGENT_NOTIFY_NEEDS_REVIEW report=%s attempt=%s: %s", report_id, attempt_id, text)
     return owned
