@@ -29,6 +29,7 @@ from .pdf_engine import render_pdf
 from .email.send import send_schedule_email
 from .report_builders import build_result_json
 from . import scheduled_runs
+from . import vendor_endpoints  # LR-026: the Resend origin (loopback double only under ENVIRONMENT=e2e)
 from .scheduled_runs import OWNED, owned
 from .utils.photo_proxy import proxy_report_photos_inplace
 from .property_tasks.property_report import embed_images_as_base64
@@ -1048,7 +1049,7 @@ def _hold_empty_report(account_id, run_id, schedule_id, recipients, report_type,
                     reason = ("Sent to you when a report finds no listings, instead of "
                               "sending your recipients an empty report.")
                     resp = httpx.post(
-                        "https://api.resend.com/emails",
+                        vendor_endpoints.resend_emails_url(),
                         headers={"Authorization": f"Bearer {resend_key}",
                                  "Content-Type": "application/json"},
                         json={
@@ -1471,7 +1472,7 @@ def _send_failure_notification(
 
                 # Send via Resend
                 resp = httpx.post(
-                    "https://api.resend.com/emails",
+                    vendor_endpoints.resend_emails_url(),
                     headers={
                         "Authorization": f"Bearer {resend_key}",
                         "Content-Type": "application/json",
@@ -3532,7 +3533,7 @@ def process_consumer_report(self, report_id: str):
                         # the payload cannot differ; nothing is re-rendered and
                         # nothing is stored.
                         email_request = {
-                            "url": "https://api.resend.com/emails",
+                            "url": vendor_endpoints.resend_emails_url(),
                             "headers": {
                                 "Authorization": f"Bearer {resend_key}",
                                 "Content-Type": "application/json",
