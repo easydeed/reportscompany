@@ -1,0 +1,126 @@
+"""LR-026 §4: local doubles for SendGrid and Twilio, one stdlib server per run.
+
+Every request is appended to a JSONL inbox. Tests read it through
+GET /__inbox (optionally ?vendor=sendgrid|twilio), and can reset it with
+POST /__inbox/reset between journeys.
+
+  POST /v3/mail/send                               SendGrid: 202, X-Message-Id
+  POST /2010-04-01/Accounts/<sid>/Messages.json    Twilio:   201, a message SID
+  anything else                                    404 and recorded, so a call to a
+                                                   vendor the doubles do not serve
+                                                   fails visibly instead of passing
+
+The Stripe double (§4.1) arrives with J8.
+
+Run: python fake_vendors.py --port 18900 --inbox /path/inbox.jsonl
+Binds 127.0.0.1 only.
+"""
+import argparse
+import itertools
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+TWILIO_PREFIX = "/2010-04-01/Accounts/"
+
+
+class Inbox:
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.counter = itertools.count(1)
+        open(path, "w").close()
+
+    def add(self, record):
+        record = {"seq": next(self.counter), "at": time.time(), **record}
+        with self.lock, open(self.path, "a") as f:
+            f.write(json.dumps(record) + "\n")
+        return record
+
+    def read(self, vendor=None):
+        with self.lock, open(self.path) as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+        return [r for r in rows if vendor in (None, r["vendor"])]
+
+    def reset(self):
+        with self.lock:
+            open(self.path, "w").close()
+
+
+def _sendgrid(body):
+    payload = json.loads(body or b"{}")
+    to = [t["email"] for p in payload.get("personalizations", []) for t in p.get("to", [])]
+    html = next((c["value"] for c in payload.get("content", []) if c.get("type") == "text/html"), None)
+    text = next((c["value"] for c in payload.get("content", []) if c.get("type") == "text/plain"), None)
+    return {"vendor": "sendgrid", "to": to, "subject": payload.get("subject"),
+            "from": (payload.get("from") or {}).get("email"), "html": html, "text": text}
+
+
+def _twilio(path, body):
+    form = {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace")).items()}
+    sid = path[len(TWILIO_PREFIX):].split("/", 1)[0]
+    return {"vendor": "twilio", "account": sid, "to": form.get("To"), "from": form.get("From"),
+            "body": form.get("Body")}
+
+
+def make_server(port, inbox_path):
+    inbox = Inbox(inbox_path)
+
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, status, payload=b"", headers=()):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            for k, v in headers:
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self):
+            parts = urlsplit(self.path)
+            if parts.path == "/__inbox":
+                vendor = parse_qs(parts.query).get("vendor", [None])[0]
+                return self._reply(200, json.dumps(inbox.read(vendor)).encode())
+            if parts.path == "/__health":
+                return self._reply(200, b'{"ok":true}')
+            inbox.add({"vendor": "unserved", "method": "GET", "path": parts.path})
+            self._reply(404, b"{}")
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            path = urlsplit(self.path).path
+            if path == "/__inbox/reset":
+                inbox.reset()
+                return self._reply(204)
+            if path == "/v3/mail/send":
+                rec = inbox.add(_sendgrid(body))
+                return self._reply(202, headers=[("X-Message-Id", f"e2e-msg-{rec['seq']}")])
+            if path.startswith(TWILIO_PREFIX) and path.endswith("/Messages.json"):
+                rec = inbox.add(_twilio(path, body))
+                sid = f"SM{rec['seq']:032d}"
+                return self._reply(201, json.dumps({
+                    "sid": sid, "status": "queued", "to": rec["to"], "from": rec["from"],
+                    "body": rec["body"], "account_sid": rec["account"]}).encode())
+            inbox.add({"vendor": "unserved", "method": "POST", "path": path})
+            self._reply(404, b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    return server
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--inbox", required=True)
+    args = ap.parse_args()
+    make_server(args.port, args.inbox).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

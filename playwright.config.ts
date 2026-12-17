@@ -6,8 +6,13 @@ import { loopbackUrl } from "./e2e/support/target";
 const baseURL = loopbackUrl("E2E_BASE_URL", process.env.E2E_BASE_URL);
 loopbackUrl("E2E_API_URL", process.env.E2E_API_URL);
 
+// Under the stack (scripts/e2e/stack.py), results go beside the run's kept logs, so
+// they are uploaded with them and written by the unprivileged stack user.
+const out = process.env.E2E_LOGS;
+
 export default defineConfig({
   testDir: "./e2e",
+  outputDir: out ? `${out}/test-results` : "test-results",
   // Flaky means broken (LR-026 §2.6): no retries, no blanket skips.
   retries: 0,
   forbidOnly: !!process.env.CI,
@@ -17,6 +22,11 @@ export default defineConfig({
     headless: true,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
+    // Optional: a preinstalled Chromium on machines whose browser cache does not
+    // match this Playwright. CI installs the matching browser and leaves it unset.
+    launchOptions: process.env.E2E_CHROMIUM_EXECUTABLE
+      ? { executablePath: process.env.E2E_CHROMIUM_EXECUTABLE }
+      : {},
   },
-  reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
+  reporter: [["list"], ["html", { outputFolder: out ? `${out}/playwright-report` : "playwright-report", open: "never" }]],
 });
