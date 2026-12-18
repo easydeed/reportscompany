@@ -22,7 +22,7 @@ WORKER_COPY = API.parent / "worker" / "src" / "worker" / "vendor_endpoints.py"
 from api import vendor_endpoints as ve  # noqa: E402
 from api.vendor_endpoints import VendorOverrideRefused  # noqa: E402
 
-NAMES = ("SENDGRID_API_URL", "TWILIO_API_BASE", "STRIPE_API_BASE")
+NAMES = ("SENDGRID_API_URL", "TWILIO_API_BASE", "STRIPE_API_BASE", "RESEND_API_URL")
 GOOD = "http://127.0.0.1:8025"
 
 
@@ -95,7 +95,7 @@ def test_the_api_and_worker_copies_are_identical():
 
 def _child_env(**extra):
     env = {k: v for k, v in os.environ.items()
-           if k not in NAMES and k != "ENVIRONMENT" and not k.startswith(("STRIPE_", "SENDGRID_", "TWILIO_"))}
+           if k not in NAMES and k != "ENVIRONMENT" and not k.startswith(("STRIPE_", "SENDGRID_", "TWILIO_", "RESEND_"))}
     env.update(PYTHONPATH=str(SRC), **extra)
     return env
 

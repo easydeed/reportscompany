@@ -17,7 +17,7 @@ import pytest
 
 WORKER = Path(__file__).resolve().parents[1]
 SRC = WORKER / "src"
-NAMES = ("SENDGRID_API_URL", "TWILIO_API_BASE", "STRIPE_API_BASE")
+NAMES = ("SENDGRID_API_URL", "TWILIO_API_BASE", "STRIPE_API_BASE", "RESEND_API_URL")
 GOOD = "http://127.0.0.1:8025"
 SID = "AC" + "0" * 32
 CREDS = dict(SENDGRID_API_KEY="SG.e2e-not-a-key", TWILIO_ACCOUNT_SID=SID,
@@ -26,7 +26,7 @@ CREDS = dict(SENDGRID_API_KEY="SG.e2e-not-a-key", TWILIO_ACCOUNT_SID=SID,
 
 def _child_env(**extra):
     env = {k: v for k, v in os.environ.items()
-           if k not in NAMES and k != "ENVIRONMENT" and not k.startswith(("STRIPE_", "SENDGRID_", "TWILIO_"))}
+           if k not in NAMES and k != "ENVIRONMENT" and not k.startswith(("STRIPE_", "SENDGRID_", "TWILIO_", "RESEND_"))}
     env.update(PYTHONPATH=str(SRC), **extra)
     return env
 
@@ -42,6 +42,8 @@ def _run(code, **env):
     ("production", "TWILIO_API_BASE", GOOD),
     ("staging", "SENDGRID_API_URL", GOOD),
     ("e2e", "TWILIO_API_BASE", "https://api.twilio.com"),
+    ("production", "RESEND_API_URL", GOOD),
+    ("e2e", "RESEND_API_URL", "https://api.resend.com"),
 ])
 def test_worker_and_ticker_refuse_to_start(module, environment, name, value):
     r = _run(f"import {module}", ENVIRONMENT=environment, **{name: value})
@@ -61,6 +63,8 @@ class Recorder(ThreadingHTTPServer):
                 self.seen.append((handler.path, handler.rfile.read(length).decode("utf-8", "replace")))
                 if handler.path.startswith("/v3/mail/send"):
                     status, payload = 202, b""
+                elif handler.path == "/emails":
+                    status, payload = 200, json.dumps({"id": "re_e2e"}).encode()
                 else:
                     status, payload = 201, json.dumps({
                         "sid": "SM" + "1" * 32, "status": "queued", "to": "+15555550100",
@@ -132,3 +136,41 @@ def test_without_overrides_the_real_clients_are_unchanged():
         ENVIRONMENT="production", **CREDS)
     assert r.returncode == 0, r.stderr[-2000:]
     assert json.loads(r.stdout.strip().splitlines()[-1]) == ["https://api.sendgrid.com/v3/mail/send", True, True]
+
+
+# ── Resend (LR-026 J5: the homeowner's CMA email; the agent's notices) ──────
+
+RESEND_CALLS = r"""
+import json
+from worker import tasks
+url = __import__("worker.vendor_endpoints", fromlist=["x"]).resend_emails_url()
+resp, error = tasks._post_consumer_email({
+    "url": url, "headers": {"Authorization": "Bearer re_e2e_not_a_key", "Content-Type": "application/json"},
+    "json": {"from": "noreply@test-tenant.example.com", "to": ["h@test-tenant.example.com"],
+             "subject": "s", "html": "<p>h</p>"}})
+print(json.dumps({"url": url, "status": getattr(resp, "status_code", None), "error": repr(error)}))
+"""
+
+
+def test_the_resend_sends_reach_the_double(recorder):
+    origin = f"http://127.0.0.1:{recorder.server_port}"
+    r = _run(RESEND_CALLS, ENVIRONMENT="e2e", RESEND_API_URL=f"http://localhost:{recorder.server_port}")
+    assert r.returncode == 0, r.stderr[-3000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out == {"url": origin + "/emails", "status": 200, "error": "None"}, out
+    assert [p for p, _ in recorder.seen] == ["/emails"]
+
+
+def test_without_an_override_resend_is_the_real_origin():
+    r = _run("from worker import vendor_endpoints as ve; print(ve.resend_emails_url())", ENVIRONMENT="production")
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert r.stdout.strip().splitlines()[-1] == "https://api.resend.com/emails"
+
+
+def test_no_worker_code_names_the_resend_host_itself():
+    """Every Resend send goes through vendor_endpoints, so the override reaches all
+    of them; a hard-coded URL would quietly bypass the double."""
+    hits = [f"{p.relative_to(SRC)}:{n}"
+            for p in SRC.rglob("*.py") if p.name != "vendor_endpoints.py"
+            for n, line in enumerate(p.read_text().splitlines(), 1) if "api.resend.com" in line]
+    assert hits == [], hits

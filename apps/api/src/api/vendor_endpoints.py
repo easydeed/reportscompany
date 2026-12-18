@@ -1,6 +1,6 @@
 """LR-026: vendor base-URL overrides, for the isolated e2e stack only.
 
-An override points one vendor (SendGrid, Twilio, Stripe) at a local double. It
+An override points one vendor (SendGrid, Twilio, Stripe, Resend) at a local double. It
 is honoured only when ENVIRONMENT is exactly "e2e" (an allowlist, not "not
 production") and only for a loopback origin, http://127.0.0.1:<port> or
 http://localhost:<port>. Anything else stops the process at startup with a
@@ -18,6 +18,9 @@ DEFAULTS = {
     "SENDGRID_API_URL": "https://api.sendgrid.com",
     "TWILIO_API_BASE": "https://api.twilio.com",
     "STRIPE_API_BASE": "https://api.stripe.com",
+    # The worker's Resend sends: the homeowner's CMA report email, the agent's
+    # empty-report and failure notices (LR-026 J5).
+    "RESEND_API_URL": "https://api.resend.com",
 }
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 
@@ -96,6 +99,10 @@ def origin(name):
 
 def sendgrid_send_url():
     return origin("SENDGRID_API_URL") + "/v3/mail/send"
+
+
+def resend_emails_url():
+    return origin("RESEND_API_URL") + "/emails"
 
 
 def twilio_http_client_class():
