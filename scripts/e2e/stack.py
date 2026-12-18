@@ -9,10 +9,12 @@ unprivileged user. Inside, it creates everything it uses in a new run directory:
 
   PostgreSQL   initdb + postgres on 127.0.0.1:15432, then a run marker table
   Redis        its own redis-server on 127.0.0.1:16379, persistence off, a marker key
-  Doubles      fake_vendors.py on 127.0.0.1:18900 (SendGrid, Twilio)
+  Doubles      fake_vendors.py on 127.0.0.1:18900 (SendGrid, Twilio, SimplyRETS, SiteX)
   API          uvicorn on 127.0.0.1:18000, ENVIRONMENT=e2e, a random JWT_SECRET
   Worker       celery worker (PDF_ENGINE=playwright, PRINT_BASE = the web)
   Ticker       python -m worker.schedules_tick, TICK_INTERVAL=5
+  Bridge       worker.tasks.run_redis_consumer_forever: moves market reports from
+               the API's Redis list to Celery (a separate service in production)
   Web          next start on 127.0.0.1:13000 (production build from `build`)
 
 Fixed ports are safe: the namespace is new, so nothing else can be listening,
@@ -270,6 +272,10 @@ class Stack:
         self.keep_logs = Path(logs_dir)
         self.procs = []
         self.jwt = uuid.uuid4().hex + uuid.uuid4().hex
+        # Shared secrets are made ONCE per run: each process must hold the same
+        # value (web -> API render token; API and worker sign unsubscribe links).
+        self.render_token = uuid.uuid4().hex
+        self.unsub_secret = uuid.uuid4().hex
         self.identities = self.dir / "identities.json"
 
     def spawn(self, name, argv, env, cwd=ROOT, log_to_file=True):
@@ -298,12 +304,18 @@ class Stack:
             JWT_SECRET=self.jwt, ALLOWED_ORIGINS=json.dumps([WEB]),
             APP_BASE=WEB, WEB_BASE=WEB, FRONTEND_URL=WEB, APP_URL=WEB, PRINT_BASE=WEB, ASSETS_BASE_URL=WEB,
             API_BASE_URL=API, NEXT_PUBLIC_API_BASE=API,
-            INTERNAL_RENDER_TOKEN=uuid.uuid4().hex, EMAIL_UNSUB_SECRET=uuid.uuid4().hex,
+            INTERNAL_RENDER_TOKEN=self.render_token, EMAIL_UNSUB_SECRET=self.unsub_secret,
             SENDGRID_API_URL=VENDORS, SENDGRID_API_KEY="SG.e2e-not-a-key",
             TWILIO_API_BASE=VENDORS, TWILIO_ACCOUNT_SID="AC_e2e_not_a_sid",
             TWILIO_AUTH_TOKEN="e2e-not-a-token", TWILIO_PHONE_NUMBER="+15555550100",
             SIMPLYRETS_BASE_URL=VENDORS, SITEX_BASE_URL=VENDORS,
+            # Not the demo username: the worker's demo mode drops city search
+            # (query_builders.IS_DEMO), and production never runs in it.
+            SIMPLYRETS_USERNAME="e2e-double", SIMPLYRETS_PASSWORD="e2e-not-a-password",
+            SITEX_CLIENT_ID="e2e-double", SITEX_CLIENT_SECRET="e2e-not-a-secret", SITEX_FEED_ID="100001",
             PDF_ENGINE="playwright", AI_INSIGHTS_ENABLED="false", TICK_INTERVAL="5",
+            # No R2: the worker copies files here and links them on the API (dev_files.py).
+            DEV_FILES_DIR=str(self.dir / "dev-files"),
             PYTHONPATH=os.pathsep.join([str(ROOT / "apps" / "api" / "src"), str(ROOT / "apps" / "worker" / "src")]),
             PYTHONUNBUFFERED="1", NEXT_TELEMETRY_DISABLED="1",
         )
@@ -359,6 +371,10 @@ class Stack:
                               "--concurrency=2", "--without-gossip", "--without-mingle"], self.env(),
                    cwd=ROOT / "apps" / "worker")
         self.spawn("ticker", [sys.executable, "-m", "worker.schedules_tick"], self.env(), cwd=ROOT / "apps" / "worker")
+        # POST /v1/reports pushes onto a Redis list, not to Celery; without the
+        # bridge no market report ever starts.
+        self.spawn("bridge", [sys.executable, "-c", "from worker.tasks import run_redis_consumer_forever as c; c()"],
+                   self.env(), cwd=ROOT / "apps" / "worker")
         web = self.spawn("web", [str(NEXT), "start", "-H", "127.0.0.1",
                                  "-p", str(WEB_PORT)], self.env(PORT=str(WEB_PORT)), cwd=ROOT / "apps" / "web")
         self.wait_port(API_PORT, "api", api, timeout=90)
