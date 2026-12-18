@@ -3027,7 +3027,7 @@ def _notify_agent_by_email(conn, cur, report_id) -> dict:
     content = "<p>" + _html_mod.escape(body).replace("\n", "<br>") + "</p>"
     reason = "Sent by email because your account has no SMS credits for lead texts."
     request = {
-        "url": "https://api.resend.com/emails",
+        "url": vendor_endpoints.resend_emails_url(),
         "headers": {"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json",
                     "Idempotency-Key": key},
         "json": {
