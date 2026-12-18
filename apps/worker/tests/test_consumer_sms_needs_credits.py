@@ -279,3 +279,39 @@ def test_the_monitor_sees_an_email_notice_that_never_started(tasks, account, db)
                      "consumer_email_sent_at = NOW() - interval '2 hours' WHERE id = %s", (rid,))
         flagged = ops_signals.consumer_delivery_stuck(conn.cursor()).identities
     assert f"consumer:{rid}" in flagged, flagged
+
+
+# ── The agent's emailed notice reaches the e2e Resend double (Codex, #351) ──
+
+def test_the_agent_email_reaches_the_resend_double(tasks, account, db, monkeypatch):
+    """Under the e2e override both Resend sends (the visitor's report and the
+    agent's notice) go to the local double; nothing is allowed anywhere else, so
+    a send that still named the real host fails here instead of leaving."""
+    import json as _json
+    import httpx as _httpx
+    from test_worker_vendor_endpoints import Recorder
+    from worker import vendor_endpoints
+    server = Recorder()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    origin = f"http://127.0.0.1:{server.server_port}"
+    try:
+        monkeypatch.setattr(vendor_endpoints, "_resolved",
+                            {**{n: None for n in vendor_endpoints.DEFAULTS}, "RESEND_API_URL": origin})
+        monkeypatch.setenv("RESEND_API_KEY", "re_e2e_not_a_key")
+        real_post = _httpx.post
+
+        def only_the_double(url, **k):
+            assert url.startswith(origin), f"a Resend send left for {url}"
+            return real_post(url, **k)
+        monkeypatch.setattr(tasks.httpx, "post", only_the_double)
+        _twilio(monkeypatch, _sent)
+        rid = account.report(email=EMAIL)
+        _run(tasks, rid)
+        sent = [(p, _json.loads(b)) for p, b in server.seen]
+        assert [p for p, _ in sent] == ["/emails", "/emails"], sent
+        assert [b["to"] for _, b in sent] == [[EMAIL], [account.agent_email]]
+        status, sms_at, email_at, email_id, _ = _agent(db, rid)
+        assert (status, sms_at, email_at, email_id) == ("sent", False, True, "re_e2e")
+    finally:
+        server.shutdown()
+        server.server_close()
