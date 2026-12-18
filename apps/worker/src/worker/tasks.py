@@ -401,7 +401,8 @@ def upload_to_r2(local_path: str, s3_key: str) -> str:
     if not all([R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY]):
         # Fallback for local dev: return local file URL
         print("⚠️  R2 credentials not set, skipping upload")
-        return f"http://localhost:10000/dev-files/{s3_key}"
+        from worker.utils import dev_files  # LR-026: a link that opens
+        return dev_files.store(local_path, s3_key)
     
     # Create R2 client (S3-compatible)
     s3_client = boto3.client(

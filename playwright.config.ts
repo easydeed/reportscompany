@@ -12,6 +12,9 @@ const out = process.env.E2E_LOGS;
 
 export default defineConfig({
   testDir: "./e2e",
+  // The harness's own self-tests fail on purpose; they run only through
+  // scripts/e2e/selftest.py with e2e/selftest/playwright.config.ts.
+  testIgnore: ["selftest/**"],
   outputDir: out ? `${out}/test-results` : "test-results",
   // Flaky means broken (LR-026 §2.6): no retries, no blanket skips.
   retries: 0,
