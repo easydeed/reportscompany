@@ -33,6 +33,17 @@ B_REPORT = "bbbbbbbb-1000-4000-8000-000000000001"
 B_SCHEDULE = "bbbbbbbb-2000-4000-8000-000000000001"
 B_LEAD = "bbbbbbbb-3000-4000-8000-000000000001"
 B_PROPERTY = "bbbbbbbb-4000-4000-8000-000000000001"
+# J5: public property pages (/p/{code}) for the visitor's lead form. One belongs to
+# an agent with SMS credits, one to an agent with none; both agents have a phone, so
+# credits are the only difference. The numbers are in the reserved 555-01xx range
+# and only ever reach the Twilio double.
+J5_PAGES = {  # short code -> (property report id, account/user id, sms credits, agent phone)
+    "e2e-j5-credits": ("cccccccc-5000-4000-8000-000000000001", base.REG, 3, "(213) 555-0142"),
+    "e2e-j5-no-credits": ("aaaaaaaa-5000-4000-8000-000000000001", base.A_SPON, 0, "(213) 555-0143"),
+}
+# J5: the home-value page /cma/{agent_code} for the same two agents (codes are
+# VARCHAR(10)).
+J5_CMA_CODES = {"e2ecma1": base.REG, "e2ecma0": base.A_SPON}
 
 ROLES = {  # role name -> (account/user id, email)
     "regular": (base.REG, "regular@test-tenant.example.com"),
@@ -87,6 +98,24 @@ def seed(cur):
     cur.execute("INSERT INTO leads (id, account_id, property_report_id, name, email, consent_given, source) "
                 "VALUES (%s, %s, %s, 'B Fixture Lead', 'b-lead@test-tenant.example.com', true, 'direct_link')",
                 (B_LEAD, base.B_REP, B_PROPERTY))
+    # The base seed's schedules are isolation fixtures (J10), weekly with no day and
+    # no next run, so the ticker finds them due and fails on every tick. Give them a
+    # day and a next run a week out: present, readable, never firing during a run.
+    cur.execute("UPDATE schedules SET weekly_dow = COALESCE(weekly_dow, 1), "
+                "next_run_at = now() + interval '7 days' "
+                "WHERE cadence = 'weekly' AND (weekly_dow IS NULL OR next_run_at IS NULL)")
+    for code, (pid, owner, credits, phone) in J5_PAGES.items():
+        cur.execute("UPDATE accounts SET sms_credits = %s WHERE id = %s", (credits, owner))
+        cur.execute("UPDATE users SET phone = %s WHERE id = %s", (phone, owner))
+        cur.execute("INSERT INTO property_reports (id, account_id, user_id, report_type, property_address, "
+                    "property_city, property_state, property_zip, status, short_code, is_active, "
+                    "created_at, updated_at) "
+                    "VALUES (%s, %s, %s, 'seller', '5 Fixture Lane', 'Irvine', 'CA', '92602', 'complete', "
+                    "%s, true, now(), now())", (pid, owner, owner, code))
+    for code, owner in J5_CMA_CODES.items():
+        cur.execute("UPDATE users SET agent_code = %s, landing_page_enabled = true, first_name = "
+                    "COALESCE(first_name, 'Fixture'), last_name = COALESCE(last_name, 'Agent') "
+                    "WHERE id = %s", (code, owner))
     return identities, disabled
 
 
@@ -103,7 +132,11 @@ def main():
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump({"roles": identities, "objects": {
-            "b_report": B_REPORT, "b_schedule": B_SCHEDULE, "b_lead": B_LEAD}}, f, indent=2)
+            "b_report": B_REPORT, "b_schedule": B_SCHEDULE, "b_lead": B_LEAD,
+            "j5_pages": {code: {"property_report_id": pid, "account_id": owner, "sms_credits": credits,
+                                "agent_phone": phone}
+                         for code, (pid, owner, credits, phone) in J5_PAGES.items()},
+            "j5_cma": {code: owner for code, owner in J5_CMA_CODES.items()}}}, f, indent=2)
     print(f"[e2e seed] {len(identities)} identities, {disabled} other platform admin row(s) disabled")
 
 
