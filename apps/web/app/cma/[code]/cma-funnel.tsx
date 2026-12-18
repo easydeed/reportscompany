@@ -32,6 +32,9 @@ export function consentText(agentName: string): string {
 
 export type Agent = {
   name: string; brokerage: string; dre?: string | null
+  /** Jerry, 2026-12-11: the agent has SMS credits. Without them the page offers
+   *  email only, and a text is never sent for free. */
+  smsAvailable: boolean
   phone: string            // E.164 or 10 digits; used for tel:/sms: and display
   photoUrl?: string | null
   /** The agent's theme_color. The page has no brand-name enum to pass. */
@@ -43,6 +46,10 @@ export type Agent = {
 export type Suggestion = { address: string; locality: string } // "14 Cartwheel" / "Irvine, CA"
 
 export class CmaLookupLimit extends Error {}
+
+/** The API refused a text because the agent's SMS credits are gone (409
+ *  `sms_unavailable`). The page switches to email and asks for an address. */
+export class CmaSmsUnavailable extends Error {}
 
 export type Record_ = {
   address: string; city: string; state: string; zip: string; type: string // "Single family"
@@ -99,7 +106,10 @@ export default function CmaFunnel({ agent, api, cover, initialAddress = "" }: {
   const [picked, setPicked] = useState<Suggestion | null>(null)
   const [record, setRecord] = useState<Record_ | null>(null)
   const [fix, setFix] = useState(false)
-  const [method, setMethod] = useState<"sms" | "email">("sms")
+  // Texting is offered only while the agent has credits, and is withdrawn for
+  // the rest of the visit if the API says they ran out mid-request.
+  const [smsOn, setSmsOn] = useState(agent.smsAvailable)
+  const [method, setMethod] = useState<"sms" | "email">(agent.smsAvailable ? "sms" : "email")
   const [contact, setContact] = useState("")
   const [name, setName] = useState("")
   const [consent, setConsent] = useState(false)
@@ -154,7 +164,16 @@ export default function CmaFunnel({ agent, api, cover, initialAddress = "" }: {
     if (!canSubmit || !record) return
     setError(null); setStep("processing")
     const lead: Lead = { record, method, contact: method === "sms" ? digits : contact.trim(), firstName: name.trim() || undefined, consent: true, consentText: consentText(agent.name) }
-    const [res] = await Promise.all([api.submit(lead).catch(() => null), tick(build.length)])
+    let smsGone: string | null = null
+    const [res] = await Promise.all([api.submit(lead).catch((e) => {
+      if (e instanceof CmaSmsUnavailable) smsGone = e.message
+      return null
+    }), tick(build.length)])
+    if (smsGone !== null) {
+      setSmsOn(false); setMethod("email"); setContact(""); setStep("contact")
+      setError(smsGone || "Texting isn't available right now. Enter your email and we'll send your report there.")
+      return
+    }
     if (!res) { setStep("contact"); setError("Something went wrong sending your report. Try again."); return }
     setReportUrl(res.reportUrl); setStep("success")
   }
@@ -285,6 +304,7 @@ export default function CmaFunnel({ agent, api, cover, initialAddress = "" }: {
                 <h1 className="text-[30px] font-extrabold leading-[1.1] tracking-[-0.03em]">Where should it go?</h1>
                 <p className="text-[16px] text-[#475569]">It's a PDF of the sales near your home. We'll send the link.</p>
               </div>
+              {smsOn && (
               <div role="radiogroup" className="flex gap-[6px] rounded-xl bg-[#ECEAE3] p-1">
                 {(["sms", "email"] as const).map((m) => (
                   <button key={m} type="button" role="radio" aria-checked={method === m} onClick={() => { setMethod(m); setContact("") }}
@@ -293,6 +313,7 @@ export default function CmaFunnel({ agent, api, cover, initialAddress = "" }: {
                   </button>
                 ))}
               </div>
+              )}
               <input value={contact} aria-label={method === "sms" ? "Mobile number" : "Email address"}
                 onChange={(e) => setContact(method === "sms" ? fmtPhone(e.target.value.replace(/\D/g, "").slice(0, 10)) : e.target.value)}
                 placeholder={method === "sms" ? "(555) 555-5555" : "you@email.com"} type={method === "sms" ? "tel" : "email"} inputMode={method === "sms" ? "tel" : "email"} autoComplete={method === "sms" ? "tel" : "email"}

@@ -19,7 +19,7 @@ it.each([
   } as Response);
   render(<CmaExperience code="sample" isDemo={false} initialAddress="1 Generated Street"
     source={{ name: "Generated Agent", company_name: null, license_number: null,
-      phone: null, photo_url: null, theme_color: "#123456" }} />);
+      phone: null, photo_url: null, theme_color: "#123456", sms_available: true }} />);
   fireEvent.click(screen.getByRole("button", { name: /find my home/i }));
   await act(async () => { await jest.advanceTimersByTimeAsync(3100); });
   expect(screen.getByText(detail)).toBeVisible();

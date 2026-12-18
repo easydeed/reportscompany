@@ -189,7 +189,7 @@ def consumer_delivery_stuck(cur) -> Reading:
         after N attempts)" or a non-retryable reason is terminal;
       * generation that never finished: `pending`/`processing` untouched for
         REPORT_STUCK_MIN (a worker death leaves `processing`).
-    Agent stage, with no agent_sms_sent_at / agent_sms_sid:
+    Agent stage, with no agent_sms_sent_at / agent_sms_sid / agent_email_sent_at:
       * an abandoned claim: `sending` (committed BEFORE the Twilio call by
         claim_agent_notification) with agent_notify_claimed_at older than the
         window, or none;
@@ -221,7 +221,7 @@ def consumer_delivery_stuck(cur) -> Reading:
                 OR (status IN ('pending', 'processing')
                     AND updated_at < now() - make_interval(mins => %(stuck)s))
             ))
-            OR (agent_sms_sent_at IS NULL AND agent_sms_sid IS NULL AND (
+            OR (agent_sms_sent_at IS NULL AND agent_sms_sid IS NULL AND agent_email_sent_at IS NULL AND (
                 agent_notify_status = 'needs_review'
                 OR (agent_notify_status = 'sending'
                     AND (agent_notify_claimed_at IS NULL
@@ -241,8 +241,13 @@ def consumer_delivery_stuck(cur) -> Reading:
                     AND (consumer_sms_sent_at IS NOT NULL OR consumer_email_sent_at IS NOT NULL)
                     AND GREATEST(consumer_sms_sent_at, consumer_email_sent_at)
                           < now() - make_interval(mins => %(m)s)
-                    AND EXISTS (SELECT 1 FROM users u WHERE u.id = consumer_reports.agent_id
-                                AND NULLIF(btrim(u.phone), '') IS NOT NULL))
+                    -- A text needs a phone; an account with no SMS credits is
+                    -- told by email (0074), which needs only the address.
+                    AND EXISTS (SELECT 1 FROM users u LEFT JOIN accounts a ON a.id = u.account_id
+                                WHERE u.id = consumer_reports.agent_id
+                                AND (NULLIF(btrim(u.phone), '') IS NOT NULL
+                                     OR (COALESCE(a.sms_credits, 0) <= 0
+                                         AND NULLIF(btrim(u.email), '') IS NOT NULL))))
             ))
             OR pdf_status = 'failed'
             OR (pdf_status IN ('queued', 'generating')

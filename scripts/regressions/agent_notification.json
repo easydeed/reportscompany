@@ -16,7 +16,7 @@
   {
     "name": "eligibility: an agent already texted (evidence) is texted again",
     "file": "apps/worker/src/worker/consumer_delivery.py",
-    "old": "  AND cr.agent_sms_sent_at IS NULL\n  AND (cr.agent_notify_status IS NULL",
+    "old": "  AND cr.agent_sms_sent_at IS NULL AND cr.agent_email_sent_at IS NULL\n  AND (cr.agent_notify_status IS NULL",
     "new": "  AND TRUE\n  AND (cr.agent_notify_status IS NULL",
     "test": "apps/worker/tests/test_agent_notification_recovery.py"
   },

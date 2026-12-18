@@ -22,6 +22,8 @@ export interface AgentInfo {
   logo_url: string | null;
   website_url: string | null;
   is_demo?: boolean;
+  /** The agent has SMS credits; without them the page offers email only. */
+  sms_available?: boolean;
 }
 
 async function getAgentInfo(code: string): Promise<AgentInfo | null> {
@@ -91,6 +93,8 @@ export default async function CmaLandingPage({ params, searchParams }: PageProps
         phone: agent.phone,
         photo_url: agent.photo_url,
         theme_color: agent.theme_color,
+        // Missing (an older API) means no: never offer a text that may be free.
+        sms_available: agent.sms_available === true,
       }}
     />
   );
